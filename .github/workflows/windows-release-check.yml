@@ -129,7 +129,7 @@ jobs:
             $inbound = $LASTEXITCODE
             $env:KMREADER_KINDLE_MANAGEMENT_PRIVATE_SESSION = $session
             $env:KMREADER_KINDLE_MANAGEMENT_REPORT = Join-Path $report.FullName 'kindle-outbound.json'
-            $env:KMREADER_KINDLE_MANAGEMENT_FIXTURE = 'annotations'
+            $env:KMREADER_KINDLE_MANAGEMENT_FIXTURE = 'highlight-check'
             $env:KMREADER_KINDLE_PROBE_ANNOTATION_KIND = 'highlight'
             $env:KMREADER_KINDLE_PROBE_HIGHLIGHT_COLOR = 'true'
             flutter test --no-pub test/kindle_bookmark_probe_test.dart
@@ -151,7 +151,7 @@ jobs:
           } finally {
             Remove-Item -LiteralPath $private.FullName -Recurse -Force
           }
-      - name: Inspect Kindle highlight metadata without writing to Amazon
+      - name: Check Kindle highlight metadata
         if: inputs.highlight_protocol
         env:
           KMREADER_KINDLE_HIGHLIGHT_SAMPLE: ${{ inputs.kindle_sample }}
@@ -175,13 +175,9 @@ jobs:
               $env:KMREADER_KINDLE_MANAGEMENT_FIXTURE = 'highlight-check'
               $env:KMREADER_KINDLE_PROBE_ANNOTATION_KIND = 'highlight'
               $env:KMREADER_KINDLE_PROBE_HIGHLIGHT_COLOR = 'true'
-              foreach ($format in @('metadata-attribute', 'metadata-element', 'metadata-json')) {
-                $env:KMREADER_KINDLE_PROBE_HIGHLIGHT_FORMAT = $format
-                $env:KMREADER_KINDLE_MANAGEMENT_REPORT = Join-Path $report.FullName "kindle-$format.json"
-                flutter test --no-pub test/kindle_bookmark_probe_test.dart
-                $result = Get-Content $env:KMREADER_KINDLE_MANAGEMENT_REPORT -Raw | ConvertFrom-Json
-                if ($result.highlight_color_confirmed -eq $true) { break }
-              }
+              $env:KMREADER_KINDLE_MANAGEMENT_REPORT = Join-Path $report.FullName 'kindle-outbound.json'
+              flutter test --no-pub test/kindle_bookmark_probe_test.dart
+              if ($LASTEXITCODE -ne 0) { throw 'Synthetic Kindle color round-trip failed.' }
             }
           } finally {
             Remove-Item -LiteralPath $private.FullName -Recurse -Force

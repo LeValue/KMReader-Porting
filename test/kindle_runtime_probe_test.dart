@@ -370,8 +370,10 @@ Future<void> _inspectHighlightProtocol(
           body,
         ).descendants.whereType<XmlElement>()) {
           final name = _schemaNames([element.name.local]).firstOrNull;
-          if (name == null || fields.length >= 30 && !fields.containsKey(name))
+          if (name == null ||
+              fields.length >= 30 && !fields.containsKey(name)) {
             continue;
+          }
           (fields[name] ??= {}).addAll(
             _schemaNames(
               element.attributes.map((attribute) => attribute.name.local),

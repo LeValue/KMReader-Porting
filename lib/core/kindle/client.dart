@@ -119,13 +119,15 @@ final class KindleMark {
       if (end != null) 'end': '$end',
       'timestamp': timestamp,
       'id': ?annotationId,
-      if (!erase &&
-          type == 'highlight' &&
-          color != null &&
-          (color != defaultAnnotationColor || annotationId != null))
-        'color': (_kindleColorName(color) ?? color)!,
     },
-    nest: erase && annotationId == null ? null : note,
+    nest: !erase && type == 'highlight' && color != null
+        ? () => xml.element(
+            'metadata',
+            nest: jsonEncode({'mchl_color': _kindleColorName(color) ?? color}),
+          )
+        : erase && annotationId == null
+        ? null
+        : note,
   );
 }
 
@@ -695,6 +697,56 @@ class KindleClient {
     }
   }
 
+  Future<String?> readingPositionDevice(
+    Json item,
+    String guid, {
+    required int position,
+    required DateTime time,
+  }) async {
+    if (guid.isEmpty) return null;
+    try {
+      final bytes = await get(
+        Uri.https(
+          'cde-ta-g7g.amazon.com',
+          '/FionaCDEServiceEngine/getAnnotations',
+          {
+            'filter': 'last_read',
+            'type': text(item['type']),
+            'key': text(item['id']),
+            'guid': guid,
+          },
+        ),
+        headers: const {'Cache-Control': 'no-cache'},
+      ).timeout(const Duration(seconds: 2));
+      final book = XmlDocument.parse(utf8.decode(bytes)).rootElement;
+      if (book.localName != 'book') return null;
+      for (final mark in book.childElements) {
+        if (!const {'most_recent_read', 'last_read'}.contains(mark.localName) ||
+            kindleAnnotationPosition(mark.getAttribute('pos')) != position ||
+            kindleTimestamp(mark.getAttribute('annotation_time_utc'))
+                    ?.millisecondsSinceEpoch !=
+                time.millisecondsSinceEpoch) {
+          continue;
+        }
+        final device = mark.getAttribute('source_device')?.trim() ?? '';
+        if (device.isNotEmpty &&
+            device.length <= 120 &&
+            !RegExp(r'[\x00-\x1f\x7f]|^[A-Z0-9_-]{12,}$').hasMatch(device)) {
+          return device;
+        }
+      }
+    } on KindleFailure {
+      return null;
+    } on TimeoutException {
+      return null;
+    } on FormatException {
+      return null;
+    } on XmlException {
+      return null;
+    }
+    return null;
+  }
+
   Future<bool> readingStateConfirmed(
     Json item,
     String guid, {
@@ -845,7 +897,7 @@ class KindleClient {
                             (annotationId == null ||
                                 record['annotationId'] == annotationId)
                       : (record) =>
-                            mark.matchesContent(record) &&
+                            mark.matches(record) &&
                             (annotationId == null ||
                                 record['annotationId'] == annotationId),
                 ) ==

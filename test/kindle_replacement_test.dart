@@ -165,7 +165,9 @@ void main() {
               final note = xml.findAllElements('note').single;
               expect(highlight.getAttribute('begin'), '101');
               expect(highlight.getAttribute('end'), '103');
-              expect(highlight.getAttribute('color'), 'orange');
+              expect(jsonDecode(highlight.getElement('metadata')!.innerText), {
+                'mchl_color': 'orange',
+              });
               expect(note.innerText, 'Retain this note 🦆');
             }
             if (interrupted) {

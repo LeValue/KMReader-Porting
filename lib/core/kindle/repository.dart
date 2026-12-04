@@ -521,11 +521,22 @@ class KindleRepository extends Repository {
           }
         } else if (!records.any(mark.matches)) {
           final submitted = current['submitted'] == true;
-          // A sidecar may confirm the range without echoing its color.
-          if (submitted && !records.any(mark.matchesContent)) continue;
           final existing = matches.firstOrNull;
-          if (!submitted && (existing == null || mark.color != null)) {
-            _setAnnotationEdit(entry.key, {...current, 'submitted': true});
+          // Older releases used an XML attribute that Amazon ignored. Repair
+          // only a confirmed, uncolored range from a pending legacy write.
+          final legacyColor =
+              submitted &&
+              mark.color != null &&
+              current['colorMetadataSent'] != true &&
+              existing != null &&
+              kindleHighlightColor(existing) == null;
+          if (submitted && !legacyColor) continue;
+          if (existing == null || mark.color != null) {
+            _setAnnotationEdit(entry.key, {
+              ...current,
+              'submitted': true,
+              if (mark.color != null) 'colorMetadataSent': true,
+            });
             sidecar = await library.client.pushAnnotation(
               item,
               guid,
@@ -689,6 +700,24 @@ class KindleRepository extends Repository {
     return _syncWork == null &&
         revision != null &&
         conflicts[id]?['pending_time'] == revision;
+  }
+
+  Future<String?> documentPositionDevice(Book book, Json offer) async {
+    final guid = _mapping?.primary;
+    final time = kindleTimestamp(offer['modified']);
+    if (closed ||
+        offline ||
+        _mappedBook != book.id ||
+        guid == null ||
+        time == null) {
+      return null;
+    }
+    return library.client.readingPositionDevice(
+      library.item(book.id),
+      guid,
+      position: integer(offer['position']) + integer(offer['offset']),
+      time: time,
+    );
   }
 
   @override

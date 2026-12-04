@@ -134,6 +134,20 @@ void main() {
     makeClient = () => KindleClient(
       session: session,
       client: MockClient((request) async {
+        if (request.url.path.endsWith('/getAnnotations')) {
+          expect(request.url.queryParameters, {
+            'filter': 'last_read',
+            'type': 'PDOC',
+            'key': 'opaque+/id',
+            'guid': 'SYNTHETIC-ACR',
+          });
+          return http.Response(
+            '<book><most_recent_read pos="12" '
+            'annotation_time_utc="2020-01-01T00:00:00+0000" '
+            'source_device="Reading tablet"/></book>',
+            200,
+          );
+        }
         if (request.url.path.endsWith('syncMetaData')) {
           return http.Response(
             '<response><add_update_list><meta_data><ASIN>opaque+/id</ASIN>'
@@ -221,7 +235,8 @@ void main() {
                     'startPosition': '$sent',
                     'endPosition': ?end,
                     if (echoHighlightColor)
-                      'highlightColor': ?mark.getAttribute('color'),
+                      if (mark.getElement('metadata') case final metadata?)
+                        'metadata': jsonDecode(metadata.innerText),
                     if (mark.localName == 'note') 'text': mark.innerText,
                   });
                 }
@@ -366,6 +381,26 @@ void main() {
       expect(await repo.externalDocumentPosition(book, publication), isNull);
     },
   );
+  test(
+    'the Kindle device label is tied to the offered position and time',
+    () async {
+      final offer = await repo.externalDocumentPosition(book, publication);
+      expect(offer, isNotNull);
+      expect(await repo.documentPositionDevice(book, offer!), 'Reading tablet');
+      expect(
+        await repo.documentPositionDevice(book, {...offer, 'offset': 7}),
+        isNull,
+      );
+      expect(
+        await repo.documentPositionDevice(book, {
+          ...offer,
+          'modified': '2020-01-02T00:00:00Z',
+        }),
+        isNull,
+      );
+    },
+  );
+
   test('a downloaded book offers the newer cloud position without jumping or writing', () async {
     final key = 'epub:${book.id}';
     const localCfi = 'epubcfi(/6/2!/4/2:1)';
@@ -907,7 +942,7 @@ void main() {
     expect(annotations.last, containsPair('text', 'Note <&>'));
     expect(annotations.last, containsPair('endPosition', '15'));
     expect(annotations.first, containsPair('endPosition', '14'));
-    expect(annotations.first, containsPair('highlightColor', 'pink'));
+    expect(annotations.first, containsPair('metadata', {'mchl_color': 'pink'}));
     expect(repo.documentAnnotations(book), hasLength(2));
     expect(
       repo.documentAnnotations(book).first,
@@ -921,7 +956,7 @@ void main() {
       annotations
           .where((record) => record['type'] == 'kindle.highlight')
           .single,
-      containsPair('highlightColor', 'green'),
+      containsPair('metadata', {'mchl_color': 'green'}),
     );
     expect(session.readerAnnotations.single['color'], '#3db98a');
     await session.close();
@@ -929,7 +964,7 @@ void main() {
 
   for (final submitted in [false, true]) {
     test(
-      'a highlight is confirmed without a color echo, submitted=$submitted',
+      'a highlight color is pending until Amazon echoes it, legacy=$submitted',
       () async {
         echoHighlightColor = false;
         final session = await EpubSession.open(repo, book, publication);
@@ -960,15 +995,19 @@ void main() {
             ];
           }
           await repo.sync();
+          expect(repo.pendingCount, 1);
+          expect(writes, 1);
+          expect(session.readerAnnotations.single['color'], '#e05c98');
+          await repo.sync();
+          expect(writes, 1);
+          annotations.single['metadata'] = {'mchl_color': 'pink'};
+          await repo.sync();
           expect(repo.pendingCount, 0, reason: repo.syncFailure);
-          expect(writes, submitted ? 0 : 1);
           expect(
             repo.documentAnnotations(book).single,
             containsPair('kindleEnd', 15),
           );
           expect(session.readerAnnotations.single['color'], '#e05c98');
-          await repo.sync();
-          expect(writes, submitted ? 0 : 1);
         } finally {
           await session.close();
         }

@@ -15,6 +15,7 @@ import 'package:flutter_inappwebview/flutter_inappwebview.dart';
 import 'package:path_provider/path_provider.dart';
 
 import '../../core/annotation_colors.dart';
+import '../../core/kindle/repository.dart';
 import '../../core/models.dart';
 import '../../core/external_links.dart';
 import '../../core/repository.dart';
@@ -282,6 +283,10 @@ class _BrowserEpubReaderState extends State<BrowserEpubReader> {
 
   Future<bool?> _confirmKindlePosition(EpubSession session, Json remote) async {
     final chapter = session.chapterFor(text(remote['href']));
+    final repository = widget.repository;
+    final device = repository is KindleRepository
+        ? repository.documentPositionDevice(widget.book, remote)
+        : null;
     final updated = DateTime.tryParse(text(remote['displayModified']))
         ?.toLocal();
     final material = MaterialLocalizations.of(context);
@@ -296,6 +301,17 @@ class _BrowserEpubReaderState extends State<BrowserEpubReader> {
         Text(
           '${tr(context, 'Kindle chapter')} · ${session.document.chapters[chapter].title}',
         ),
+        if (device != null)
+          FutureBuilder<String?>(
+            future: device,
+            builder: (context, snapshot) => switch (snapshot.data) {
+              final name? => Padding(
+                padding: const EdgeInsets.only(top: 8),
+                child: Text('${tr(context, 'Kindle device')} · $name'),
+              ),
+              null => const SizedBox.shrink(),
+            },
+          ),
         if (updated != null) ...[
           const SizedBox(height: 8),
           Text(

@@ -4,7 +4,6 @@ import 'dart:io';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:http/http.dart' as http;
 import 'package:kmreader/core/annotation_colors.dart';
-import 'package:kmreader/core/app_version.dart';
 import 'package:kmreader/core/kindle/client.dart';
 import 'package:kmreader/core/kindle/conversion.dart';
 import 'package:kmreader/core/kindle/positions.dart';
@@ -40,8 +39,6 @@ void main() {
       final checkColor =
           Platform.environment['KMREADER_KINDLE_PROBE_HIGHLIGHT_COLOR'] ==
           'true';
-      final colorFormat =
-          Platform.environment['KMREADER_KINDLE_PROBE_HIGHLIGHT_FORMAT'];
       final delayed =
           Platform
               .environment['KMREADER_KINDLE_PROBE_ANNOTATION_ERASE_DELAYED'] ==
@@ -79,22 +76,11 @@ void main() {
         if (checkColor && (kind != 'highlight' || erase)) {
           throw const KindleFailure('bookmark_probe_color_scope');
         }
-        if (colorFormat != null &&
-            (!checkColor ||
-                fixtureName != 'highlight-check' ||
-                !const {
-                  'metadata-attribute',
-                  'metadata-element',
-                  'metadata-json',
-                }.contains(colorFormat))) {
-          throw const KindleFailure('bookmark_probe_color_scope');
-        }
         final transport = _BookmarkProbeClient(
           kind,
           erase,
           report,
           checkColor: checkColor,
-          colorFormat: colorFormat,
         );
         client = KindleClient(
           session: KindleSession(object(payload['session'])),
@@ -124,7 +110,7 @@ void main() {
         }
 
         Json? selected = itemFor(fixtureName);
-        if (checkColor && colorFormat == null && selected == null) {
+        if (checkColor && selected == null) {
           for (final name in [
             'highlight-check',
             'annotation-removal',
@@ -146,10 +132,8 @@ void main() {
         transport.id = id;
         final journal = object(payload['management_probe']);
         payload['management_probe'] = journal;
-        final bookmarkKey = colorFormat != null
-            ? 'highlight_color_probe_$colorFormat'
-            : checkColor
-            ? 'highlight_color_probe_${fixtureName}_$appBuildNumber'
+        final bookmarkKey = checkColor
+            ? 'highlight_color_round_trip_$fixtureName'
             : fixtureName == 'original'
             ? '${kind}_probe'
             : '${kind}_probe_$fixtureName';
@@ -202,19 +186,14 @@ void main() {
           throw const KindleFailure('bookmark_probe_mapping_missing');
         }
         final guid = mapping.primary!;
-        final offset = switch (colorFormat) {
-          'metadata-attribute' => 25,
-          'metadata-element' => 33,
-          'metadata-json' => 41,
-          _ => checkColor ? 10 + 7 * (appBuildNumber % 2) : 0,
-        };
+        final offset = checkColor ? 49 : 0;
         final entry = mapping.entries.firstWhere(
           (entry) =>
               kind == 'bookmark' || integer(entry['length']) >= offset + 8,
         );
         final probePosition = integer(entry['position']) + offset;
         final probeEnd = probePosition + 5;
-        final color = checkColor ? annotationColors['Pink'] : null;
+        var color = checkColor ? annotationColors['Pink'] : null;
         transport.end = probeEnd;
         transport.guid = guid;
         transport.position = probePosition;
@@ -240,7 +219,8 @@ void main() {
             .firstOrNull;
         bool confirmed(Json? value) => matchingRecord(value) != null;
         Future<void> submit(String stage, String operation) async {
-          final annotationId = addressed && operation == 'delete'
+          final annotationId =
+              stage == 'recolor' || addressed && operation == 'delete'
               ? text(matchingRecord(sidecar)?['annotationId'])
               : null;
           if (annotationId?.isEmpty == true) {
@@ -249,17 +229,20 @@ void main() {
           transport.deleteAnnotationId = annotationId;
           bookmark[stage] = 'submitting';
           await seal();
-          if (checkColor && colorFormat == null) {
+          if (checkColor) {
+            transport.color = stage == 'recolor' ? 'green' : 'pink';
+            transport.recolorAnnotationId = annotationId;
             try {
               sidecar = await client!.pushAnnotation(
                 item,
                 guid,
                 KindleMark(kind, probePosition, end: probeEnd, color: color),
+                annotationId: annotationId,
               );
-              report['client_confirmed'] = true;
+              report['${stage}_client_confirmed'] = true;
             } on KindleFailure catch (error) {
               if (error.code != 'annotation_not_confirmed') rethrow;
-              report['client_confirmed'] = false;
+              report['${stage}_client_confirmed'] = false;
               sidecar = await client!.sidecar(
                 item,
                 guid: guid,
@@ -290,16 +273,10 @@ void main() {
                       if (kind != 'bookmark') 'end': '$probeEnd',
                       'timestamp': timestamp,
                       'id': ?annotationId,
-                      if (colorFormat == 'metadata-attribute')
-                        'metadata': _BookmarkProbeClient.colorMetadataJson,
                     },
-                    nest: colorFormat == 'metadata-element'
-                        ? () => builder.element(
-                            'metadata',
-                            nest: _BookmarkProbeClient.colorMetadataJson,
-                          )
-                        : kind == 'note' &&
-                              (operation == 'create' || annotationId != null)
+                    nest:
+                        kind == 'note' &&
+                            (operation == 'create' || annotationId != null)
                         ? _BookmarkProbeClient.note
                         : null,
                   );
@@ -309,7 +286,6 @@ void main() {
           );
           // Keep this experimental protocol out of the production manager until
           // a real write followed by readback has established its contract.
-          final json = colorFormat == 'metadata-json';
           final response = await client!.request(
             Uri.https(
               'cde-ta-g7g.amazon.com',
@@ -317,14 +293,8 @@ void main() {
               {'type': 'PDOC'},
             ),
             method: 'POST',
-            body: utf8.encode(
-              json
-                  ? transport.jsonBody(timestamp)
-                  : builder.buildDocument().toXmlString(),
-            ),
-            headers: {
-              'Content-Type': json ? 'application/json' : 'application/xml',
-            },
+            body: utf8.encode(builder.buildDocument().toXmlString()),
+            headers: {'Content-Type': 'application/xml'},
           );
           await response.stream.drain<void>().timeout(
             const Duration(seconds: 60),
@@ -356,11 +326,51 @@ void main() {
         }
         report['annotation_confirmed'] = confirmed(sidecar);
         if (checkColor) {
+          final initial = matchingRecord(sidecar);
+          if (initial != null && kindleHighlightColor(initial) == color) {
+            bookmark['createdColor'] = true;
+          }
+          report['highlight_creation_color_confirmed'] =
+              bookmark['createdColor'] == true;
+          if (bookmark['createdColor'] == true && bookmark['recolor'] == null) {
+            bookmark['annotationId'] = initial?['annotationId'];
+            color = annotationColors['Green'];
+            await Future<void>.delayed(const Duration(milliseconds: 1100));
+            await submit('recolor', 'create');
+          }
           final mark = matchingRecord(sidecar);
-          report['highlight_color_present'] =
-              mark != null && kindleHighlightColor(mark) != null;
+          report['highlight_recolor_confirmed'] =
+              mark != null &&
+              mark['annotationId'] == bookmark['annotationId'] &&
+              kindleHighlightColor(mark) == annotationColors['Green'];
+          report['highlight_range_record_count'] =
+              (sidecar?['records'] as List? ?? [])
+                  .map(object)
+                  .where(
+                    KindleMark(
+                      'highlight',
+                      probePosition,
+                      end: probeEnd,
+                    ).sameRange,
+                  )
+                  .length;
+          // A separate repository load must import the recolored record.
+          await repository.externalDocumentPosition(
+            prepared,
+            repository.bookFile(prepared),
+          );
+          report['highlight_reimport_confirmed'] = repository
+              .documentAnnotations(prepared)
+              .any(
+                (record) =>
+                    record['id'] == 'kindle:${bookmark['annotationId']}' &&
+                    kindleHighlightColor(record) == annotationColors['Green'],
+              );
           report['highlight_color_confirmed'] =
-              mark != null && kindleHighlightColor(mark) == color;
+              report['highlight_creation_color_confirmed'] == true &&
+              report['highlight_recolor_confirmed'] == true &&
+              report['highlight_range_record_count'] == 1 &&
+              report['highlight_reimport_confirmed'] == true;
         }
         report['guid_present'] = text(sidecar?['guid']).isNotEmpty;
         report['record_shapes'] = [
@@ -415,7 +425,10 @@ void main() {
                               end: kind == 'bookmark' ? null : probeEnd,
                             ).sameRange,
                           )
-            : report['annotation_confirmed'] == true;
+            : report[checkColor
+                      ? 'highlight_color_confirmed'
+                      : 'annotation_confirmed'] ==
+                  true;
         bookmark[erase ? eraseStage : 'state'] = report['passed'] == true
             ? 'confirmed'
             : 'unconfirmed';
@@ -454,14 +467,11 @@ class _BookmarkProbeClient extends http.BaseClient {
     this.erase,
     this.report, {
     required this.checkColor,
-    this.colorFormat,
   });
   static const note = 'KMReader synthetic annotation test';
-  static const colorMetadataJson = '{"mchl_color":"pink"}';
   final String kind;
   final bool erase;
   final bool checkColor;
-  final String? colorFormat;
   String? id;
   final Json report;
   final delegate = http.Client();
@@ -469,22 +479,8 @@ class _BookmarkProbeClient extends http.BaseClient {
   final submitted = <String>{};
   String? guid;
   String? deleteAnnotationId;
+  String? recolorAnnotationId, color;
   int? position, end;
-  String jsonBody(String timestamp) => jsonEncode({
-    'key': id,
-    'type': 'PDOC',
-    'guid': guid,
-    'records': [
-      {
-        'type': 'kindle.highlight',
-        'action': 'create',
-        'startPosition': position,
-        'endPosition': end,
-        'creationTime': timestamp,
-        'metadata': jsonDecode(colorMetadataJson),
-      },
-    ],
-  });
   @override
   Future<http.StreamedResponse> send(http.BaseRequest request) async {
     final uri = request.url;
@@ -511,54 +507,39 @@ class _BookmarkProbeClient extends http.BaseClient {
     String? action;
     if (write) {
       if (id == null ||
-          ++writes > (erase ? 2 : 1) ||
+          ++writes > (erase || checkColor ? 2 : 1) ||
           request is! http.Request) {
         throw const KindleFailure('bookmark_probe_limit');
       }
-      if (colorFormat == 'metadata-json') {
-        final body = object(jsonDecode(request.body));
-        final record = object((body['records'] as List).single);
-        if (request.body != jsonBody(text(record['creationTime']))) {
-          throw const KindleFailure('bookmark_probe_document_guard');
-        }
-        action = 'create';
-      } else {
-        final document = XmlDocument.parse(request.body);
-        final books = document.findAllElements('book').toList();
-        final marks = document.findAllElements(kind).toList();
-        action = marks.singleOrNull?.getAttribute('action');
-        if (books.length != 1 ||
-            books.single.getAttribute('key') != id ||
-            books.single.getAttribute('type') != 'PDOC' ||
-            books.single.getAttribute('guid') != guid ||
-            books.single.childElements.length != 1 ||
-            marks.length != 1 ||
-            (action != 'create' && !(erase && action == 'delete')) ||
-            !submitted.add(action!) ||
-            marks.single.getAttribute('begin') != '$position' ||
-            marks.single.getAttribute('end') !=
-                (kind == 'bookmark' ? null : '$end') ||
-            marks.single.getAttribute('color') !=
-                (checkColor && colorFormat == null ? 'pink' : null) ||
-            marks.single.getAttribute('metadata') !=
-                (colorFormat == 'metadata-attribute'
-                    ? colorMetadataJson
-                    : null) ||
-            marks.single.getAttribute('id') !=
-                (action == 'delete' ? deleteAnnotationId : null) ||
-            marks.single.innerText !=
-                (colorFormat == 'metadata-element'
-                    ? colorMetadataJson
-                    : kind == 'note' &&
-                          (action == 'create' || deleteAnnotationId != null)
-                    ? note
-                    : '') ||
-            (colorFormat == 'metadata-element'
-                ? marks.single.childElements.singleOrNull?.localName !=
-                      'metadata'
-                : marks.single.childElements.isNotEmpty)) {
-          throw const KindleFailure('bookmark_probe_document_guard');
-        }
+      final document = XmlDocument.parse(request.body);
+      final books = document.findAllElements('book').toList();
+      final marks = document.findAllElements(kind).toList();
+      action = marks.singleOrNull?.getAttribute('action');
+      final metadata = marks.singleOrNull?.childElements.singleOrNull;
+      if (books.length != 1 ||
+          books.single.getAttribute('key') != id ||
+          books.single.getAttribute('type') != 'PDOC' ||
+          books.single.getAttribute('guid') != guid ||
+          books.single.childElements.length != 1 ||
+          marks.length != 1 ||
+          (action != 'create' && !(erase && action == 'delete')) ||
+          !submitted.add(checkColor ? '$action:$color' : action!) ||
+          marks.single.getAttribute('begin') != '$position' ||
+          marks.single.getAttribute('end') !=
+              (kind == 'bookmark' ? null : '$end') ||
+          marks.single.getAttribute('id') !=
+              (action == 'delete' ? deleteAnnotationId : recolorAnnotationId) ||
+          marks.single.innerText !=
+              (checkColor
+                  ? jsonEncode({'mchl_color': color})
+                  : kind == 'note' &&
+                        (action == 'create' || deleteAnnotationId != null)
+                  ? note
+                  : '') ||
+          (checkColor
+              ? metadata?.localName != 'metadata'
+              : marks.single.childElements.isNotEmpty)) {
+        throw const KindleFailure('bookmark_probe_document_guard');
       }
       report['annotation_writes'] = writes;
     }
