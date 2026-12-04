@@ -18,6 +18,10 @@ on:
         description: Inspect only the read-only highlight protocol and native annotation sources
         type: boolean
         default: false
+      highlight_write_probe:
+        description: Test color metadata on the already generated synthetic book
+        type: boolean
+        default: false
 permissions:
   contents: read
   actions: read
@@ -67,7 +71,7 @@ jobs:
           }
           Expand-Archive "$folder/$archive" "$folder/bundle"
       - uses: actions/download-artifact@v4
-        if: inputs.build_run != '' && !inputs.highlight_protocol
+        if: inputs.build_run != '' && (!inputs.highlight_protocol || inputs.highlight_write_probe)
         with:
           name: windows
           run-id: ${{ inputs.build_run }}
@@ -152,6 +156,7 @@ jobs:
         env:
           KMREADER_KINDLE_HIGHLIGHT_SAMPLE: ${{ inputs.kindle_sample }}
           KMREADER_KINDLE_HIGHLIGHT_PROTOCOL: 'true'
+          HIGHLIGHT_WRITE_PROBE: ${{ inputs.highlight_write_probe }}
         run: |
           $ErrorActionPreference = 'Stop'
           $private = New-Item -ItemType Directory (Join-Path $env:RUNNER_TEMP "kmreader-protocol-$env:GITHUB_RUN_ID")
@@ -164,6 +169,20 @@ jobs:
             $env:KMREADER_KINDLE_PROBE_REPORT = Join-Path $report.FullName 'kindle-inbound.json'
             flutter test --no-pub test/kindle_runtime_probe_test.dart
             if ($LASTEXITCODE -ne 0) { throw 'Read-only annotation inspection failed.' }
+            if ($env:HIGHLIGHT_WRITE_PROBE -eq 'true') {
+              $env:KMREADER_KINDLE_WORKER = (Resolve-Path artifacts/release-check/bundle/KMReader/kindle/KMReader-Kindle.exe).Path
+              $env:KMREADER_KINDLE_MANAGEMENT_PRIVATE_SESSION = $session
+              $env:KMREADER_KINDLE_MANAGEMENT_FIXTURE = 'highlight-check'
+              $env:KMREADER_KINDLE_PROBE_ANNOTATION_KIND = 'highlight'
+              $env:KMREADER_KINDLE_PROBE_HIGHLIGHT_COLOR = 'true'
+              foreach ($format in @('metadata-attribute', 'metadata-element', 'metadata-json')) {
+                $env:KMREADER_KINDLE_PROBE_HIGHLIGHT_FORMAT = $format
+                $env:KMREADER_KINDLE_MANAGEMENT_REPORT = Join-Path $report.FullName "kindle-$format.json"
+                flutter test --no-pub test/kindle_bookmark_probe_test.dart
+                $result = Get-Content $env:KMREADER_KINDLE_MANAGEMENT_REPORT -Raw | ConvertFrom-Json
+                if ($result.highlight_color_confirmed -eq $true) { break }
+              }
+            }
           } finally {
             Remove-Item -LiteralPath $private.FullName -Recurse -Force
           }

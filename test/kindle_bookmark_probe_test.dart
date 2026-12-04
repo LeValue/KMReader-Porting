@@ -40,6 +40,8 @@ void main() {
       final checkColor =
           Platform.environment['KMREADER_KINDLE_PROBE_HIGHLIGHT_COLOR'] ==
           'true';
+      final colorFormat =
+          Platform.environment['KMREADER_KINDLE_PROBE_HIGHLIGHT_FORMAT'];
       final delayed =
           Platform
               .environment['KMREADER_KINDLE_PROBE_ANNOTATION_ERASE_DELAYED'] ==
@@ -77,11 +79,22 @@ void main() {
         if (checkColor && (kind != 'highlight' || erase)) {
           throw const KindleFailure('bookmark_probe_color_scope');
         }
+        if (colorFormat != null &&
+            (!checkColor ||
+                fixtureName != 'highlight-check' ||
+                !const {
+                  'metadata-attribute',
+                  'metadata-element',
+                  'metadata-json',
+                }.contains(colorFormat))) {
+          throw const KindleFailure('bookmark_probe_color_scope');
+        }
         final transport = _BookmarkProbeClient(
           kind,
           erase,
           report,
           checkColor: checkColor,
+          colorFormat: colorFormat,
         );
         client = KindleClient(
           session: KindleSession(object(payload['session'])),
@@ -111,7 +124,7 @@ void main() {
         }
 
         Json? selected = itemFor(fixtureName);
-        if (checkColor && selected == null) {
+        if (checkColor && colorFormat == null && selected == null) {
           for (final name in [
             'highlight-check',
             'annotation-removal',
@@ -133,7 +146,9 @@ void main() {
         transport.id = id;
         final journal = object(payload['management_probe']);
         payload['management_probe'] = journal;
-        final bookmarkKey = checkColor
+        final bookmarkKey = colorFormat != null
+            ? 'highlight_color_probe_$colorFormat'
+            : checkColor
             ? 'highlight_color_probe_${fixtureName}_$appBuildNumber'
             : fixtureName == 'original'
             ? '${kind}_probe'
@@ -187,7 +202,12 @@ void main() {
           throw const KindleFailure('bookmark_probe_mapping_missing');
         }
         final guid = mapping.primary!;
-        final offset = checkColor ? 10 + 7 * (appBuildNumber % 2) : 0;
+        final offset = switch (colorFormat) {
+          'metadata-attribute' => 25,
+          'metadata-element' => 33,
+          'metadata-json' => 41,
+          _ => checkColor ? 10 + 7 * (appBuildNumber % 2) : 0,
+        };
         final entry = mapping.entries.firstWhere(
           (entry) =>
               kind == 'bookmark' || integer(entry['length']) >= offset + 8,
@@ -229,7 +249,7 @@ void main() {
           transport.deleteAnnotationId = annotationId;
           bookmark[stage] = 'submitting';
           await seal();
-          if (checkColor) {
+          if (checkColor && colorFormat == null) {
             try {
               sidecar = await client!.pushAnnotation(
                 item,
@@ -270,10 +290,16 @@ void main() {
                       if (kind != 'bookmark') 'end': '$probeEnd',
                       'timestamp': timestamp,
                       'id': ?annotationId,
+                      if (colorFormat == 'metadata-attribute')
+                        'metadata': _BookmarkProbeClient.colorMetadataJson,
                     },
-                    nest:
-                        kind == 'note' &&
-                            (operation == 'create' || annotationId != null)
+                    nest: colorFormat == 'metadata-element'
+                        ? () => builder.element(
+                            'metadata',
+                            nest: _BookmarkProbeClient.colorMetadataJson,
+                          )
+                        : kind == 'note' &&
+                              (operation == 'create' || annotationId != null)
                         ? _BookmarkProbeClient.note
                         : null,
                   );
@@ -283,6 +309,7 @@ void main() {
           );
           // Keep this experimental protocol out of the production manager until
           // a real write followed by readback has established its contract.
+          final json = colorFormat == 'metadata-json';
           final response = await client!.request(
             Uri.https(
               'cde-ta-g7g.amazon.com',
@@ -290,8 +317,14 @@ void main() {
               {'type': 'PDOC'},
             ),
             method: 'POST',
-            body: utf8.encode(builder.buildDocument().toXmlString()),
-            headers: {'Content-Type': 'application/xml'},
+            body: utf8.encode(
+              json
+                  ? transport.jsonBody(timestamp)
+                  : builder.buildDocument().toXmlString(),
+            ),
+            headers: {
+              'Content-Type': json ? 'application/json' : 'application/xml',
+            },
           );
           await response.stream.drain<void>().timeout(
             const Duration(seconds: 60),
@@ -421,11 +454,14 @@ class _BookmarkProbeClient extends http.BaseClient {
     this.erase,
     this.report, {
     required this.checkColor,
+    this.colorFormat,
   });
   static const note = 'KMReader synthetic annotation test';
+  static const colorMetadataJson = '{"mchl_color":"pink"}';
   final String kind;
   final bool erase;
   final bool checkColor;
+  final String? colorFormat;
   String? id;
   final Json report;
   final delegate = http.Client();
@@ -434,6 +470,21 @@ class _BookmarkProbeClient extends http.BaseClient {
   String? guid;
   String? deleteAnnotationId;
   int? position, end;
+  String jsonBody(String timestamp) => jsonEncode({
+    'key': id,
+    'type': 'PDOC',
+    'guid': guid,
+    'records': [
+      {
+        'type': 'kindle.highlight',
+        'action': 'create',
+        'startPosition': position,
+        'endPosition': end,
+        'creationTime': timestamp,
+        'metadata': jsonDecode(colorMetadataJson),
+      },
+    ],
+  });
   @override
   Future<http.StreamedResponse> send(http.BaseRequest request) async {
     final uri = request.url;
@@ -464,31 +515,50 @@ class _BookmarkProbeClient extends http.BaseClient {
           request is! http.Request) {
         throw const KindleFailure('bookmark_probe_limit');
       }
-      final document = XmlDocument.parse(request.body);
-      final books = document.findAllElements('book').toList();
-      final marks = document.findAllElements(kind).toList();
-      action = marks.singleOrNull?.getAttribute('action');
-      if (books.length != 1 ||
-          books.single.getAttribute('key') != id ||
-          books.single.getAttribute('type') != 'PDOC' ||
-          books.single.getAttribute('guid') != guid ||
-          books.single.childElements.length != 1 ||
-          marks.length != 1 ||
-          (action != 'create' && !(erase && action == 'delete')) ||
-          !submitted.add(action!) ||
-          marks.single.getAttribute('begin') != '$position' ||
-          marks.single.getAttribute('end') !=
-              (kind == 'bookmark' ? null : '$end') ||
-          marks.single.getAttribute('color') != (checkColor ? 'pink' : null) ||
-          marks.single.getAttribute('id') !=
-              (action == 'delete' ? deleteAnnotationId : null) ||
-          marks.single.innerText !=
-              (kind == 'note' &&
-                      (action == 'create' || deleteAnnotationId != null)
-                  ? note
-                  : '') ||
-          marks.single.childElements.isNotEmpty) {
-        throw const KindleFailure('bookmark_probe_document_guard');
+      if (colorFormat == 'metadata-json') {
+        final body = object(jsonDecode(request.body));
+        final record = object((body['records'] as List).single);
+        if (request.body != jsonBody(text(record['creationTime']))) {
+          throw const KindleFailure('bookmark_probe_document_guard');
+        }
+        action = 'create';
+      } else {
+        final document = XmlDocument.parse(request.body);
+        final books = document.findAllElements('book').toList();
+        final marks = document.findAllElements(kind).toList();
+        action = marks.singleOrNull?.getAttribute('action');
+        if (books.length != 1 ||
+            books.single.getAttribute('key') != id ||
+            books.single.getAttribute('type') != 'PDOC' ||
+            books.single.getAttribute('guid') != guid ||
+            books.single.childElements.length != 1 ||
+            marks.length != 1 ||
+            (action != 'create' && !(erase && action == 'delete')) ||
+            !submitted.add(action!) ||
+            marks.single.getAttribute('begin') != '$position' ||
+            marks.single.getAttribute('end') !=
+                (kind == 'bookmark' ? null : '$end') ||
+            marks.single.getAttribute('color') !=
+                (checkColor && colorFormat == null ? 'pink' : null) ||
+            marks.single.getAttribute('metadata') !=
+                (colorFormat == 'metadata-attribute'
+                    ? colorMetadataJson
+                    : null) ||
+            marks.single.getAttribute('id') !=
+                (action == 'delete' ? deleteAnnotationId : null) ||
+            marks.single.innerText !=
+                (colorFormat == 'metadata-element'
+                    ? colorMetadataJson
+                    : kind == 'note' &&
+                          (action == 'create' || deleteAnnotationId != null)
+                    ? note
+                    : '') ||
+            (colorFormat == 'metadata-element'
+                ? marks.single.childElements.singleOrNull?.localName !=
+                      'metadata'
+                : marks.single.childElements.isNotEmpty)) {
+          throw const KindleFailure('bookmark_probe_document_guard');
+        }
       }
       report['annotation_writes'] = writes;
     }

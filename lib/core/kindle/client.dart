@@ -42,6 +42,7 @@ String kindleNoteText(Json record) =>
     text(record['noteText'], text(record['text'], text(record['note'])));
 
 String? kindleHighlightColor(Json record) =>
+    annotationColor(object(record['metadata'])['mchl_color']) ??
     annotationColor(record['color']) ??
     annotationColor(record['highlightColor']) ??
     annotationColor(record['style']) ??

@@ -991,7 +991,7 @@ void main() {
         'annotationId': 'linked-highlight',
         'startPosition': '12',
         'endPosition': '15',
-        'highlightColor': 'Orange',
+        'metadata': {'mchl_color': 'orange'},
       };
       annotations = [
         note,
