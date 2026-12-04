@@ -36,6 +36,7 @@ jobs:
           if (!$env:EXPECTED_RUNNER -or $env:RUNNER_NAME -ne $env:EXPECTED_RUNNER) {
             throw 'The job was assigned to a different runner.'
           }
+          Write-Output "::add-mask::$env:USERPROFILE"
       - uses: actions/checkout@v4
         with:
           persist-credentials: false
@@ -51,7 +52,8 @@ jobs:
           $archive = "KMReader-$version-windows-x64.zip"
           $folder = 'artifacts/release-check'
           New-Item -ItemType Directory -Force $folder | Out-Null
-          $sums = (Invoke-WebRequest -UseBasicParsing "$base/SHA256SUMS.txt").Content
+          Invoke-WebRequest -UseBasicParsing "$base/SHA256SUMS.txt" -OutFile "$folder/SHA256SUMS.txt"
+          $sums = Get-Content "$folder/SHA256SUMS.txt" -Raw
           $match = [regex]::Match($sums, "(?m)^([a-f0-9]{64})\s+$([regex]::Escape($archive))\r?$")
           if (!$match.Success) { throw 'No expected Windows digest in the release.' }
           Invoke-WebRequest -UseBasicParsing "$base/$archive" -OutFile "$folder/$archive"
@@ -77,6 +79,8 @@ jobs:
           if ($LASTEXITCODE -ne 0) { throw 'The Windows package and app source differ.' }
           Write-Host "Verified KMReader $($build.version) build $($build.build)."
       - name: Start the Windows app in an isolated profile
+        id: startup
+        continue-on-error: true
         run: |
           ./tool/windows_startup_smoke.ps1 -Executable artifacts/release-check/bundle/KMReader/kmreader.exe -OutputDirectory (Join-Path $env:RUNNER_TEMP "kmreader-startup-$env:GITHUB_RUN_ID")
       - run: ./tool/setup_local_flutter.ps1
@@ -88,6 +92,8 @@ jobs:
           python -m pip install -r tool/kindle_personal/requirements.txt
           if ($LASTEXITCODE -ne 0) { throw 'Cannot resolve the Kindle probe dependencies.' }
       - name: Check reader and offline regression fixtures
+        id: regression
+        continue-on-error: true
         run: |
           flutter test --no-pub test/epub_panel_layout_test.dart test/epub_navigation_test.dart test/pdf_reader_test.dart test/download_resume_test.dart test/widget_test.dart test/kindle_repository_test.dart
           if ($LASTEXITCODE -ne 0) { throw 'A release regression check failed.' }
@@ -125,3 +131,6 @@ jobs:
           path: artifacts/release-check/report/*.json
           if-no-files-found: ignore
           retention-days: 7
+      - name: Report failed Windows checks
+        if: always() && (steps.startup.outcome == 'failure' || steps.regression.outcome == 'failure')
+        run: exit 1
