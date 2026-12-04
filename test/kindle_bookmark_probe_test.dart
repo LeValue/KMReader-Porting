@@ -4,6 +4,7 @@ import 'dart:io';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:http/http.dart' as http;
 import 'package:kmreader/core/annotation_colors.dart';
+import 'package:kmreader/core/app_version.dart';
 import 'package:kmreader/core/kindle/client.dart';
 import 'package:kmreader/core/kindle/conversion.dart';
 import 'package:kmreader/core/kindle/positions.dart';
@@ -61,7 +62,7 @@ void main() {
       try {
         final file = File(path!);
         final payload = object(jsonDecode(await file.readAsString()));
-        final fixtureName =
+        var fixtureName =
             Platform.environment['KMREADER_KINDLE_MANAGEMENT_FIXTURE'] ??
             'original';
         if (!const {
@@ -72,24 +73,60 @@ void main() {
         }.contains(fixtureName)) {
           throw const KindleFailure('bookmark_probe_fixture_type');
         }
-        if (checkColor &&
-            (kind != 'highlight' || erase || fixtureName != 'annotations')) {
+        if (checkColor && (kind != 'highlight' || erase)) {
           throw const KindleFailure('bookmark_probe_color_scope');
         }
-        final fixture = object(
-          fixtureName == 'original'
-              ? payload['probe_operation']
-              : object(payload['delivery_probes'])[fixtureName],
+        final transport = _BookmarkProbeClient(
+          kind,
+          erase,
+          report,
+          checkColor: checkColor,
         );
-        final id = text(fixture['catalog_id']);
-        if (id.isEmpty ||
-            !text(fixture['title']).startsWith('KMReader test ')) {
-          throw const KindleFailure('bookmark_probe_fixture_missing');
+        client = KindleClient(
+          session: KindleSession(object(payload['session'])),
+          client: transport,
+        );
+        final catalog = await client.catalog(full: true);
+        final items = (catalog['items'] as List).map(object).toList();
+        Json? itemFor(String name) {
+          final fixture = object(
+            name == 'original'
+                ? payload['probe_operation']
+                : object(payload['delivery_probes'])[name],
+          );
+          final id = text(fixture['catalog_id']);
+          if (id.isEmpty ||
+              !text(fixture['title']).startsWith('KMReader test '))
+            return null;
+          return items
+              .where(
+                (item) =>
+                    item['id'] == id &&
+                    item['title'] == fixture['title'] &&
+                    item['type'] == 'PDOC',
+              )
+              .singleOrNull;
         }
+
+        Json? selected = itemFor(fixtureName);
+        if (checkColor && selected == null) {
+          for (final name in ['annotation-removal', 'library', 'original']) {
+            if (itemFor(name) case final item?) {
+              fixtureName = name;
+              selected = item;
+              break;
+            }
+          }
+        }
+        if (selected == null)
+          throw const KindleFailure('bookmark_probe_identity');
+        final item = selected;
+        final id = text(item['id']);
+        transport.id = id;
         final journal = object(payload['management_probe']);
         payload['management_probe'] = journal;
         final bookmarkKey = checkColor
-            ? 'highlight_color_probe'
+            ? 'highlight_color_probe_${fixtureName}_$appBuildNumber'
             : fixtureName == 'original'
             ? '${kind}_probe'
             : '${kind}_probe_$fixtureName';
@@ -113,30 +150,6 @@ void main() {
             (addressed && bookmark['delayedErase'] != 'unconfirmed')) {
           throw const KindleFailure('bookmark_probe_erase_scope');
         }
-        final transport = _BookmarkProbeClient(
-          id,
-          kind,
-          erase,
-          report,
-          checkColor: checkColor,
-        );
-        client = KindleClient(
-          session: KindleSession(object(payload['session'])),
-          client: transport,
-        );
-        final catalog = await client.catalog(full: true);
-        final matches = (catalog['items'] as List)
-            .map(object)
-            .where(
-              (item) =>
-                  item['id'] == id &&
-                  item['title'] == fixture['title'] &&
-                  item['type'] == 'PDOC',
-            );
-        if (matches.length != 1) {
-          throw const KindleFailure('bookmark_probe_identity');
-        }
-        final item = matches.single;
         NativeKindlePreparation.executableOverride =
             Platform.environment['KMREADER_KINDLE_WORKER'];
         final session = client.session!;
@@ -166,13 +179,12 @@ void main() {
           throw const KindleFailure('bookmark_probe_mapping_missing');
         }
         final guid = mapping.primary!;
+        final offset = checkColor ? 10 + 7 * (appBuildNumber % 2) : 0;
         final entry = mapping.entries.firstWhere(
           (entry) =>
-              kind == 'bookmark' ||
-              integer(entry['length']) >= (checkColor ? 20 : 8),
+              kind == 'bookmark' || integer(entry['length']) >= offset + 8,
         );
-        final probePosition =
-            integer(entry['position']) + (checkColor ? 10 : 0);
+        final probePosition = integer(entry['position']) + offset;
         final probeEnd = probePosition + 5;
         final color = checkColor ? annotationColors['Pink'] : null;
         transport.end = probeEnd;
@@ -209,6 +221,27 @@ void main() {
           transport.deleteAnnotationId = annotationId;
           bookmark[stage] = 'submitting';
           await seal();
+          if (checkColor) {
+            try {
+              sidecar = await client!.pushAnnotation(
+                item,
+                guid,
+                KindleMark(kind, probePosition, end: probeEnd, color: color),
+              );
+              report['client_confirmed'] = true;
+            } on KindleFailure catch (error) {
+              if (error.code != 'annotation_not_confirmed') rethrow;
+              report['client_confirmed'] = false;
+              sidecar = await client!.sidecar(
+                item,
+                guid: guid,
+                annotations: true,
+              );
+            }
+            bookmark[stage] = 'submitted';
+            await seal();
+            return;
+          }
           final timestamp =
               '${DateTime.now().toUtc().toIso8601String().split('.').first}+0000';
           // Build the complete document with one scoped create operation.
@@ -221,15 +254,6 @@ void main() {
                 'book',
                 attributes: {'key': id, 'type': 'PDOC', 'guid': guid},
                 nest: () {
-                  if (checkColor) {
-                    KindleMark(
-                      kind,
-                      probePosition,
-                      end: probeEnd,
-                      color: color,
-                    ).append(builder, timestamp);
-                    return;
-                  }
                   builder.element(
                     kind,
                     attributes: {
@@ -385,7 +409,6 @@ void main() {
 
 class _BookmarkProbeClient extends http.BaseClient {
   _BookmarkProbeClient(
-    this.id,
     this.kind,
     this.erase,
     this.report, {
@@ -395,7 +418,7 @@ class _BookmarkProbeClient extends http.BaseClient {
   final String kind;
   final bool erase;
   final bool checkColor;
-  final String id;
+  String? id;
   final Json report;
   final delegate = http.Client();
   int writes = 0;
@@ -411,7 +434,7 @@ class _BookmarkProbeClient extends http.BaseClient {
         uri.path == '/FionaCDEServiceEngine/sidecar';
     final read =
         request.method == 'GET' &&
-        (sidecar && uri.queryParameters['key'] == id ||
+        (sidecar && id != null && uri.queryParameters['key'] == id ||
             uri.host == 'todo-ta-g7g.amazon.com' &&
                 uri.path == '/FionaTodoListProxy/syncMetaData' ||
             kindleAllowedUri(uri) && !sidecar);
@@ -428,7 +451,9 @@ class _BookmarkProbeClient extends http.BaseClient {
     }
     String? action;
     if (write) {
-      if (++writes > (erase ? 2 : 1) || request is! http.Request) {
+      if (id == null ||
+          ++writes > (erase ? 2 : 1) ||
+          request is! http.Request) {
         throw const KindleFailure('bookmark_probe_limit');
       }
       final document = XmlDocument.parse(request.body);

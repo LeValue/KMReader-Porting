@@ -37,6 +37,7 @@ jobs:
             throw 'The job was assigned to a different runner.'
           }
           Write-Output "::add-mask::$env:USERPROFILE"
+          Write-Output "::add-mask::$($env:USERPROFILE.Replace('\', '/'))"
       - uses: actions/checkout@v4
         with:
           persist-credentials: false

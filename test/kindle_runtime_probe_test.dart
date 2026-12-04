@@ -193,8 +193,9 @@ Future<void> _inspectHighlightSample(
       )
       .toList();
   report['sample_matches'] = items.length;
-  if (items.length != 1)
+  if (items.length != 1) {
     throw const KindleFailure('highlight_sample_not_unique');
+  }
   final item = items.single;
   final sidecar = await repo.library.client.sidecar(item, annotations: true);
   final highlights = (sidecar?['records'] as List? ?? [])
