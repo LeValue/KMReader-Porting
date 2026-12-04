@@ -15,7 +15,7 @@ on:
         required: false
         type: string
       highlight_protocol:
-        description: Inspect only the read-only highlight protocol and native annotation sources
+        description: Run only the Kindle highlight checks
         type: boolean
         default: false
       highlight_write_probe:
@@ -109,7 +109,7 @@ jobs:
         run: |
           flutter test --no-pub test/epub_panel_layout_test.dart test/epub_navigation_test.dart test/pdf_reader_test.dart test/download_resume_test.dart test/widget_test.dart test/kindle_repository_test.dart
           if ($LASTEXITCODE -ne 0) { throw 'A release regression check failed.' }
-      - name: Check Kindle readback and one synthetic highlight
+      - name: Check Kindle readback and synthetic highlight colors
         if: '!inputs.highlight_protocol'
         env:
           KMREADER_KINDLE_HIGHLIGHT_SAMPLE: ${{ inputs.kindle_sample }}
@@ -155,7 +155,6 @@ jobs:
         if: inputs.highlight_protocol
         env:
           KMREADER_KINDLE_HIGHLIGHT_SAMPLE: ${{ inputs.kindle_sample }}
-          KMREADER_KINDLE_HIGHLIGHT_PROTOCOL: 'true'
           HIGHLIGHT_WRITE_PROBE: ${{ inputs.highlight_write_probe }}
         run: |
           $ErrorActionPreference = 'Stop'

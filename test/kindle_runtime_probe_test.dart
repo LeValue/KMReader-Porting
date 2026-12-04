@@ -11,7 +11,6 @@ import 'package:kmreader/core/models.dart';
 import 'package:kmreader/core/store.dart';
 import 'package:path/path.dart' as p;
 import 'package:sqlite3/sqlite3.dart';
-import 'package:xml/xml.dart';
 
 /// Opt-in personal runner check. Only the fixed metrics below may be uploaded.
 void main() {
@@ -203,43 +202,26 @@ Future<void> _inspectHighlightSample(
       .map(object)
       .where((record) => record['type'] == 'kindle.highlight');
   final colors = <String, int>{};
-  final shapes = <String, Set<String>>{};
-  final metadata = <String, int>{};
-  var total = 0;
   for (final mark in highlights) {
-    total++;
     final color = kindleHighlightColor(mark) ?? 'unrecognized';
     colors.update(color, (count) => count + 1, ifAbsent: () => 1);
-    final metadataShape = jsonEncode(_highlightMetadataShape(mark['metadata']));
-    metadata.update(metadataShape, (count) => count + 1, ifAbsent: () => 1);
-    for (final field in mark.entries.where(
-      (entry) =>
-          RegExp(r'^[a-zA-Z_]{1,36}$').hasMatch(entry.key) &&
-          RegExp(r'color|style', caseSensitive: false).hasMatch(entry.key),
-    )) {
-      final value = field.value;
-      final shape = value is num && value >= 0 && value <= 255
-          ? 'number:$value'
-          : value is String && RegExp(r'^\d{1,3}$').hasMatch(value)
-          ? 'numeric-string:$value'
-          : value is Map
-          ? 'object'
-          : value is String
-          ? 'string'
-          : 'other';
-      (shapes[field.key] ??= {}).add(shape);
-    }
   }
+  final total = colors.values.fold(0, (total, count) => total + count);
   report['highlight_count'] = total;
   report['highlight_colors'] = colors;
-  report['highlight_metadata_shapes'] = metadata;
-  report['highlight_field_shapes'] = shapes.map(
-    (key, shapes) => MapEntry(key, shapes.toList()..sort()),
-  );
   if (total == 0) throw const KindleFailure('highlight_sample_unavailable');
 
-  if (Platform.environment['KMREADER_KINDLE_HIGHLIGHT_PROTOCOL'] == 'true') {
-    await _inspectHighlightProtocol(repo.library.client, item, sidecar, report);
+  final lastRead = kindleLastRead(sidecar);
+  final readTime = kindleTimestamp(lastRead?['time']);
+  if (readTime != null && text(sidecar?['guid']).isNotEmpty) {
+    report['reading_device_available'] =
+        await repo.library.client.readingPositionDevice(
+          item,
+          text(sidecar?['guid']),
+          position: integer(lastRead?['position']),
+          time: readTime,
+        ) !=
+        null;
   }
 
   final home =
@@ -272,149 +254,6 @@ Future<void> _inspectHighlightSample(
     report['sample_imported_highlight_colors'] = imported;
   }
 }
-
-Object? _highlightMetadataShape(Object? value, [int depth = 0]) {
-  if (value == null || depth == 5) return null;
-  if (value is Map) {
-    final data = object(value);
-    return {
-      for (final name in _schemaNames(data.keys))
-        name: _highlightMetadataShape(data[name], depth + 1),
-    };
-  }
-  if (value is List) {
-    return value
-        .take(10)
-        .map((v) => _highlightMetadataShape(v, depth + 1))
-        .toList();
-  }
-  if (value is bool) return value;
-  if (value is num && value >= 0 && value <= 15) return value;
-  if (value is! String || value.length > 512) return 'other';
-  if (RegExp(
-    r'^(yellow|blue|aqua|cyan|pink|magenta|orange|green|purple|red|#[a-f0-9]{6}|[0-9]{1,2})$',
-    caseSensitive: false,
-  ).hasMatch(value)) {
-    return value;
-  }
-  try {
-    return {'json': _highlightMetadataShape(jsonDecode(value), depth + 1)};
-  } on FormatException {
-    // Some clients encode the metadata separately from the sidecar JSON.
-  }
-  try {
-    final bytes = base64.decode(value);
-    if (bytes.length <= 8 && bytes.every((byte) => byte <= 31)) {
-      return {'small_binary': bytes};
-    }
-    final decoded = utf8.decode(bytes);
-    return {'encoded': _highlightMetadataShape(decoded, depth + 1)};
-  } on FormatException {
-    return 'string(${value.length})';
-  }
-}
-
-Future<void> _inspectHighlightProtocol(
-  KindleClient client,
-  Json item,
-  Json? sidecar,
-  Json report,
-) async {
-  final query = <String, String>{
-    'type': text(item['type']),
-    'key': text(item['id']),
-    if (text(sidecar?['guid']).isNotEmpty) 'guid': text(sidecar?['guid']),
-  };
-  final endpoints = {
-    'sidecar': ('sidecar', query),
-    'annotations': ('getAnnotations', query),
-    'highlights': ('getAnnotations', {...query, 'filter': 'highlight'}),
-    'last_read': ('getAnnotations', {...query, 'filter': 'last_read'}),
-  };
-  final results = <String, Json>{};
-  report['protocol_shapes'] = results;
-  for (final entry in endpoints.entries) {
-    final (path, params) = entry.value;
-    try {
-      final bytes = await client.get(
-        Uri.https(
-          'cde-ta-g7g.amazon.com',
-          '/FionaCDEServiceEngine/$path',
-          params,
-        ),
-      );
-      final body = utf8.decode(bytes, allowMalformed: true).trim();
-      final shape = <String, dynamic>{'bytes': bytes.length};
-      if (body.startsWith('{') || body.startsWith('[')) {
-        shape['format'] = 'json';
-        final root = object(jsonDecode(body));
-        final payload = object(root['payload'] ?? root);
-        shape['keys'] = _schemaNames(payload.keys);
-        final records = (payload['records'] as List? ?? []).map(object);
-        shape['records'] = records.length;
-        final recordTypes = <String, Set<String>>{};
-        for (final record in records) {
-          final type = text(record['type']);
-          final name = RegExp(r'^kindle\.[a-z_]{1,36}$').hasMatch(type)
-              ? type
-              : 'other';
-          (recordTypes[name] ??= {}).addAll(_schemaNames(record.keys));
-        }
-        shape['record_fields'] = recordTypes.map(
-          (key, value) => MapEntry(key, value.toList()..sort()),
-        );
-      } else if (body.startsWith('<')) {
-        shape['format'] = 'xml';
-        final fields = <String, Set<String>>{};
-        for (final element in XmlDocument.parse(
-          body,
-        ).descendants.whereType<XmlElement>()) {
-          final name = _schemaNames([element.name.local]).firstOrNull;
-          if (name == null ||
-              fields.length >= 30 && !fields.containsKey(name)) {
-            continue;
-          }
-          (fields[name] ??= {}).addAll(
-            _schemaNames(
-              element.attributes.map((attribute) => attribute.name.local),
-            ),
-          );
-        }
-        shape['elements'] = fields.map(
-          (key, value) => MapEntry(key, value.toList()..sort()),
-        );
-      } else {
-        shape['format'] = body.isEmpty ? 'empty' : 'other';
-      }
-      results[entry.key] = shape;
-    } on KindleFailure catch (error) {
-      results[entry.key] = {'status': error.status, 'failure': error.code};
-    } catch (_) {
-      results[entry.key] = {'failure': 'unrecognized_response'};
-    }
-  }
-  final local = Platform.environment['LOCALAPPDATA'];
-  final documents = Platform.environment['USERPROFILE'];
-  report['native_annotation_sources'] = {
-    'kindle_desktop':
-        local != null &&
-        Directory(p.join(local, 'Amazon', 'Kindle')).existsSync(),
-    'kindle_downloads':
-        documents != null &&
-        Directory(p.join(documents, 'Documents', 'My Kindle Content'))
-            .existsSync(),
-  };
-}
-
-List<String> _schemaNames(Iterable<String> values) =>
-    values
-        .where(
-          (value) => RegExp(r'^[A-Za-z][A-Za-z0-9_-]{0,39}$').hasMatch(value),
-        )
-        .toSet()
-        .take(30)
-        .toList()
-      ..sort();
 
 /// Read only the selected account and one already-prepared book from the
 /// installed app. The repository writes its probe state to the temporary
