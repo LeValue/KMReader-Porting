@@ -17,6 +17,8 @@ void main() {
   final path = Platform.environment['KMREADER_KINDLE_PRIVATE_SESSION'];
   final installed =
       Platform.environment['KMREADER_KINDLE_PROBE_INSTALLED'] == 'true';
+  final sample = Platform.environment['KMREADER_KINDLE_HIGHLIGHT_SAMPLE']
+      ?.trim();
   test(
     installed
         ? 'personal Kindle runtime diagnoses the installed reader’s cached position'
@@ -67,6 +69,11 @@ void main() {
         final clock = Stopwatch()..start();
         await repo.library.refresh();
         report['catalog_ms'] = clock.elapsedMilliseconds;
+        if (sample != null && sample.isNotEmpty) {
+          await _inspectHighlightSample(repo, sample, report);
+          report['passed'] = true;
+          return;
+        }
         final candidates = repo.library.items
             .where(
               (item) =>
@@ -172,6 +179,58 @@ void main() {
     skip: path == null || !Platform.isWindows,
     timeout: const Timeout(Duration(minutes: 10)),
   );
+}
+
+Future<void> _inspectHighlightSample(
+  KindleRepository repo,
+  String sample,
+  Json report,
+) async {
+  final items = repo.library.items
+      .where(
+        (item) =>
+            text(item['title']).toLowerCase().contains(sample.toLowerCase()),
+      )
+      .toList();
+  report['sample_matches'] = items.length;
+  if (items.length != 1)
+    throw const KindleFailure('highlight_sample_not_unique');
+  final item = items.single;
+  final sidecar = await repo.library.client.sidecar(item, annotations: true);
+  final highlights = (sidecar?['records'] as List? ?? [])
+      .map(object)
+      .where((record) => record['type'] == 'kindle.highlight');
+  final colors = <String, int>{};
+  final shapes = <String, Set<String>>{};
+  var total = 0;
+  for (final mark in highlights) {
+    total++;
+    final color = kindleHighlightColor(mark) ?? 'unrecognized';
+    colors.update(color, (count) => count + 1, ifAbsent: () => 1);
+    for (final field in mark.entries.where(
+      (entry) =>
+          RegExp(r'^[a-zA-Z_]{1,36}$').hasMatch(entry.key) &&
+          RegExp(r'color|style', caseSensitive: false).hasMatch(entry.key),
+    )) {
+      final value = field.value;
+      final shape = value is num && value >= 0 && value <= 255
+          ? 'number:$value'
+          : value is String && RegExp(r'^\d{1,3}$').hasMatch(value)
+          ? 'numeric-string:$value'
+          : value is Map
+          ? 'object'
+          : value is String
+          ? 'string'
+          : 'other';
+      (shapes[field.key] ??= {}).add(shape);
+    }
+  }
+  report['highlight_count'] = total;
+  report['highlight_colors'] = colors;
+  report['highlight_field_shapes'] = shapes.map(
+    (key, shapes) => MapEntry(key, shapes.toList()..sort()),
+  );
+  if (total == 0) throw const KindleFailure('highlight_sample_unavailable');
 }
 
 /// Read only the selected account and one already-prepared book from the

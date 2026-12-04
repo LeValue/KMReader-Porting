@@ -1,0 +1,127 @@
+name: Windows release check
+on:
+  workflow_dispatch:
+    inputs:
+      expected_runner:
+        description: Exact name of the authorized Windows runner
+        required: true
+        type: string
+      kindle_sample:
+        description: Title fragment of one Kindle book to inspect in read-only mode
+        required: true
+        type: string
+      build_run:
+        description: Optional successful production build of the checked-out source
+        required: false
+        type: string
+permissions:
+  contents: read
+  actions: read
+concurrency:
+  group: windows-release-check
+  cancel-in-progress: false
+jobs:
+  check:
+    if: github.ref == 'refs/heads/main'
+    runs-on: [self-hosted, Windows, X64]
+    timeout-minutes: 25
+    defaults:
+      run:
+        shell: powershell
+    steps:
+      - name: Require the authorized runner
+        env:
+          EXPECTED_RUNNER: ${{ inputs.expected_runner }}
+        run: |
+          if (!$env:EXPECTED_RUNNER -or $env:RUNNER_NAME -ne $env:EXPECTED_RUNNER) {
+            throw 'The job was assigned to a different runner.'
+          }
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - name: Download the published Windows build and verify its digest
+        if: inputs.build_run == ''
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $version = '1.0.3'
+          $base = "https://github.com/$env:GITHUB_REPOSITORY/releases/download/v$version"
+          $archive = "KMReader-$version-windows-x64.zip"
+          $folder = 'artifacts/release-check'
+          New-Item -ItemType Directory -Force $folder | Out-Null
+          $sums = (Invoke-WebRequest -UseBasicParsing "$base/SHA256SUMS.txt").Content
+          $match = [regex]::Match($sums, "(?m)^([a-f0-9]{64})\s+$([regex]::Escape($archive))\r?$")
+          if (!$match.Success) { throw 'No expected Windows digest in the release.' }
+          Invoke-WebRequest -UseBasicParsing "$base/$archive" -OutFile "$folder/$archive"
+          if ((Get-FileHash "$folder/$archive" -Algorithm SHA256).Hash -ne $match.Groups[1].Value) {
+            throw 'The release Windows ZIP digest differs.'
+          }
+          Expand-Archive "$folder/$archive" "$folder/bundle"
+      - uses: actions/download-artifact@v4
+        if: inputs.build_run != ''
+        with:
+          name: windows
+          run-id: ${{ inputs.build_run }}
+          github-token: ${{ github.token }}
+          path: artifacts/release-check/bundle/KMReader
+      - name: Verify that the native build and the tested app source match
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $build = Get-Content artifacts/release-check/bundle/KMReader/data/flutter_assets/assets/build/source.json -Raw | ConvertFrom-Json
+          if ($build.source -notmatch '^[a-f0-9]{40}$') { throw 'Invalid build provenance.' }
+          git fetch --no-tags origin $build.source
+          if ($LASTEXITCODE -ne 0) { throw 'Cannot verify the build revision.' }
+          git diff --exit-code $build.source HEAD -- lib assets windows android third_party pubspec.yaml pubspec.lock
+          if ($LASTEXITCODE -ne 0) { throw 'The Windows package and app source differ.' }
+          Write-Host "Verified KMReader $($build.version) build $($build.build)."
+      - name: Start the Windows app in an isolated profile
+        run: |
+          ./tool/windows_startup_smoke.ps1 -Executable artifacts/release-check/bundle/KMReader/kmreader.exe -OutputDirectory (Join-Path $env:RUNNER_TEMP "kmreader-startup-$env:GITHUB_RUN_ID")
+      - run: ./tool/setup_local_flutter.ps1
+      - name: Prepare locked test dependencies
+        run: |
+          $env:FLUTTER_ROOT = Split-Path (Split-Path (Get-Command flutter).Source)
+          dart pub get --enforce-lockfile
+          if ($LASTEXITCODE -ne 0) { throw 'Cannot resolve the locked dependencies.' }
+          python -m pip install -r tool/kindle_personal/requirements.txt
+          if ($LASTEXITCODE -ne 0) { throw 'Cannot resolve the Kindle probe dependencies.' }
+      - name: Check reader and offline regression fixtures
+        run: |
+          flutter test --no-pub test/epub_panel_layout_test.dart test/epub_navigation_test.dart test/pdf_reader_test.dart test/download_resume_test.dart test/widget_test.dart test/kindle_repository_test.dart
+          if ($LASTEXITCODE -ne 0) { throw 'A release regression check failed.' }
+      - name: Check Kindle readback and one synthetic highlight
+        env:
+          KMREADER_KINDLE_HIGHLIGHT_SAMPLE: ${{ inputs.kindle_sample }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $private = New-Item -ItemType Directory (Join-Path $env:RUNNER_TEMP "kmreader-check-$env:GITHUB_RUN_ID")
+          $report = New-Item -ItemType Directory -Force 'artifacts/release-check/report'
+          $session = Join-Path $private.FullName 'session.json'
+          try {
+            python -m tool.kindle_send_probe_bridge export $session
+            if ($LASTEXITCODE -ne 0) { throw 'The pre-existing local Kindle session is unavailable.' }
+            $env:KMREADER_KINDLE_WORKER = (Resolve-Path artifacts/release-check/bundle/KMReader/kindle/KMReader-Kindle.exe).Path
+            $env:KMREADER_KINDLE_PRIVATE_SESSION = $session
+            $env:KMREADER_KINDLE_PROBE_REPORT = Join-Path $report.FullName 'kindle-inbound.json'
+            flutter test --no-pub test/kindle_runtime_probe_test.dart
+            $inbound = $LASTEXITCODE
+            $env:KMREADER_KINDLE_MANAGEMENT_PRIVATE_SESSION = $session
+            $env:KMREADER_KINDLE_MANAGEMENT_REPORT = Join-Path $report.FullName 'kindle-outbound.json'
+            $env:KMREADER_KINDLE_MANAGEMENT_FIXTURE = 'annotations'
+            $env:KMREADER_KINDLE_PROBE_ANNOTATION_KIND = 'highlight'
+            $env:KMREADER_KINDLE_PROBE_HIGHLIGHT_COLOR = 'true'
+            flutter test --no-pub test/kindle_bookmark_probe_test.dart
+            $outbound = $LASTEXITCODE
+            if ($inbound -ne 0 -or $outbound -ne 0) { throw 'Kindle verification incomplete. Inspect sanitized reports.' }
+          } finally {
+            Remove-Item -LiteralPath $private.FullName -Recurse -Force
+          }
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: kindle-release-check
+          path: artifacts/release-check/report/*.json
+          if-no-files-found: ignore
+          retention-days: 7

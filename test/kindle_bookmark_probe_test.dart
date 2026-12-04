@@ -3,6 +3,7 @@ import 'dart:io';
 
 import 'package:flutter_test/flutter_test.dart';
 import 'package:http/http.dart' as http;
+import 'package:kmreader/core/annotation_colors.dart';
 import 'package:kmreader/core/kindle/client.dart';
 import 'package:kmreader/core/kindle/conversion.dart';
 import 'package:kmreader/core/kindle/positions.dart';
@@ -34,6 +35,9 @@ void main() {
       }
       final erase =
           Platform.environment['KMREADER_KINDLE_PROBE_ANNOTATION_ERASE'] ==
+          'true';
+      final checkColor =
+          Platform.environment['KMREADER_KINDLE_PROBE_HIGHLIGHT_COLOR'] ==
           'true';
       final delayed =
           Platform
@@ -68,6 +72,10 @@ void main() {
         }.contains(fixtureName)) {
           throw const KindleFailure('bookmark_probe_fixture_type');
         }
+        if (checkColor &&
+            (kind != 'highlight' || erase || fixtureName != 'annotations')) {
+          throw const KindleFailure('bookmark_probe_color_scope');
+        }
         final fixture = object(
           fixtureName == 'original'
               ? payload['probe_operation']
@@ -80,7 +88,9 @@ void main() {
         }
         final journal = object(payload['management_probe']);
         payload['management_probe'] = journal;
-        final bookmarkKey = fixtureName == 'original'
+        final bookmarkKey = checkColor
+            ? 'highlight_color_probe'
+            : fixtureName == 'original'
             ? '${kind}_probe'
             : '${kind}_probe_$fixtureName';
         final bookmark = object(journal[bookmarkKey]);
@@ -103,7 +113,13 @@ void main() {
             (addressed && bookmark['delayedErase'] != 'unconfirmed')) {
           throw const KindleFailure('bookmark_probe_erase_scope');
         }
-        final transport = _BookmarkProbeClient(id, kind, erase, report);
+        final transport = _BookmarkProbeClient(
+          id,
+          kind,
+          erase,
+          report,
+          checkColor: checkColor,
+        );
         client = KindleClient(
           session: KindleSession(object(payload['session'])),
           client: transport,
@@ -151,10 +167,14 @@ void main() {
         }
         final guid = mapping.primary!;
         final entry = mapping.entries.firstWhere(
-          (entry) => kind == 'bookmark' || integer(entry['length']) >= 8,
+          (entry) =>
+              kind == 'bookmark' ||
+              integer(entry['length']) >= (checkColor ? 20 : 8),
         );
-        final probePosition = integer(entry['position']);
+        final probePosition =
+            integer(entry['position']) + (checkColor ? 10 : 0);
         final probeEnd = probePosition + 5;
+        final color = checkColor ? annotationColors['Pink'] : null;
         transport.end = probeEnd;
         transport.guid = guid;
         transport.position = probePosition;
@@ -201,6 +221,15 @@ void main() {
                 'book',
                 attributes: {'key': id, 'type': 'PDOC', 'guid': guid},
                 nest: () {
+                  if (checkColor) {
+                    KindleMark(
+                      kind,
+                      probePosition,
+                      end: probeEnd,
+                      color: color,
+                    ).append(builder, timestamp);
+                    return;
+                  }
                   builder.element(
                     kind,
                     attributes: {
@@ -241,6 +270,17 @@ void main() {
         }
 
         if (!confirmed(sidecar) && bookmark.isEmpty) {
+          if (checkColor &&
+              (sidecar?['records'] as List? ?? [])
+                  .map(object)
+                  .any(
+                    (record) =>
+                        record['type'] == 'kindle.highlight' &&
+                        num.tryParse('${record['startPosition']}') ==
+                            probePosition,
+                  )) {
+            throw const KindleFailure('bookmark_probe_color_overlap');
+          }
           await submit('state', 'create');
         }
         if (erase &&
@@ -250,6 +290,13 @@ void main() {
           await submit(eraseStage, 'delete');
         }
         report['annotation_confirmed'] = confirmed(sidecar);
+        if (checkColor) {
+          final mark = matchingRecord(sidecar);
+          report['highlight_color_present'] =
+              mark != null && kindleHighlightColor(mark) != null;
+          report['highlight_color_confirmed'] =
+              mark != null && kindleHighlightColor(mark) == color;
+        }
         report['guid_present'] = text(sidecar?['guid']).isNotEmpty;
         report['record_shapes'] = [
           for (final r in (sidecar?['records'] as List? ?? []).map(object))
@@ -337,10 +384,17 @@ void main() {
 }
 
 class _BookmarkProbeClient extends http.BaseClient {
-  _BookmarkProbeClient(this.id, this.kind, this.erase, this.report);
+  _BookmarkProbeClient(
+    this.id,
+    this.kind,
+    this.erase,
+    this.report, {
+    required this.checkColor,
+  });
   static const note = 'KMReader synthetic annotation test';
   final String kind;
   final bool erase;
+  final bool checkColor;
   final String id;
   final Json report;
   final delegate = http.Client();
@@ -392,6 +446,7 @@ class _BookmarkProbeClient extends http.BaseClient {
           marks.single.getAttribute('begin') != '$position' ||
           marks.single.getAttribute('end') !=
               (kind == 'bookmark' ? null : '$end') ||
+          marks.single.getAttribute('color') != (checkColor ? 'pink' : null) ||
           marks.single.getAttribute('id') !=
               (action == 'delete' ? deleteAnnotationId : null) ||
           marks.single.innerText !=
