@@ -204,11 +204,14 @@ Future<void> _inspectHighlightSample(
       .where((record) => record['type'] == 'kindle.highlight');
   final colors = <String, int>{};
   final shapes = <String, Set<String>>{};
+  final metadata = <String, int>{};
   var total = 0;
   for (final mark in highlights) {
     total++;
     final color = kindleHighlightColor(mark) ?? 'unrecognized';
     colors.update(color, (count) => count + 1, ifAbsent: () => 1);
+    final metadataShape = jsonEncode(_highlightMetadataShape(mark['metadata']));
+    metadata.update(metadataShape, (count) => count + 1, ifAbsent: () => 1);
     for (final field in mark.entries.where(
       (entry) =>
           RegExp(r'^[a-zA-Z_]{1,36}$').hasMatch(entry.key) &&
@@ -229,6 +232,7 @@ Future<void> _inspectHighlightSample(
   }
   report['highlight_count'] = total;
   report['highlight_colors'] = colors;
+  report['highlight_metadata_shapes'] = metadata;
   report['highlight_field_shapes'] = shapes.map(
     (key, shapes) => MapEntry(key, shapes.toList()..sort()),
   );
@@ -259,6 +263,54 @@ Future<void> _inspectHighlightSample(
         .documentAnnotations(book)
         .where((mark) => mark['type'] == 'kindle.highlight')
         .length;
+    final imported = <String, int>{};
+    for (final mark in repo.documentAnnotations(book)) {
+      if (mark['type'] != 'kindle.highlight') continue;
+      final color = kindleHighlightColor(mark) ?? 'unrecognized';
+      imported.update(color, (count) => count + 1, ifAbsent: () => 1);
+    }
+    report['sample_imported_highlight_colors'] = imported;
+  }
+}
+
+Object? _highlightMetadataShape(Object? value, [int depth = 0]) {
+  if (value == null || depth == 5) return null;
+  if (value is Map) {
+    final data = object(value);
+    return {
+      for (final name in _schemaNames(data.keys))
+        name: _highlightMetadataShape(data[name], depth + 1),
+    };
+  }
+  if (value is List) {
+    return value
+        .take(10)
+        .map((v) => _highlightMetadataShape(v, depth + 1))
+        .toList();
+  }
+  if (value is bool) return value;
+  if (value is num && value >= 0 && value <= 15) return value;
+  if (value is! String || value.length > 512) return 'other';
+  if (RegExp(
+    r'^(yellow|blue|aqua|cyan|pink|magenta|orange|green|purple|red|#[a-f0-9]{6}|[0-9]{1,2})$',
+    caseSensitive: false,
+  ).hasMatch(value)) {
+    return value;
+  }
+  try {
+    return {'json': _highlightMetadataShape(jsonDecode(value), depth + 1)};
+  } on FormatException {
+    // Some clients encode the metadata separately from the sidecar JSON.
+  }
+  try {
+    final bytes = base64.decode(value);
+    if (bytes.length <= 8 && bytes.every((byte) => byte <= 31)) {
+      return {'small_binary': bytes};
+    }
+    final decoded = utf8.decode(bytes);
+    return {'encoded': _highlightMetadataShape(decoded, depth + 1)};
+  } on FormatException {
+    return 'string(${value.length})';
   }
 }
 
