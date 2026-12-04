@@ -37,6 +37,7 @@ void main() {
           'device',
           'annotations',
           'annotation-removal',
+          'highlight-check',
         }.contains(mode)) {
           throw const KindleFailure('probe_delivery_mode');
         }

@@ -101,6 +101,7 @@ jobs:
       - name: Check Kindle readback and one synthetic highlight
         env:
           KMREADER_KINDLE_HIGHLIGHT_SAMPLE: ${{ inputs.kindle_sample }}
+          PREPARE_SYNTHETIC_FIXTURE: ${{ inputs.build_run != '' }}
         run: |
           $ErrorActionPreference = 'Stop'
           $private = New-Item -ItemType Directory (Join-Path $env:RUNNER_TEMP "kmreader-check-$env:GITHUB_RUN_ID")
@@ -121,6 +122,19 @@ jobs:
             $env:KMREADER_KINDLE_PROBE_HIGHLIGHT_COLOR = 'true'
             flutter test --no-pub test/kindle_bookmark_probe_test.dart
             $outbound = $LASTEXITCODE
+            $outcome = Get-Content $env:KMREADER_KINDLE_MANAGEMENT_REPORT -Raw | ConvertFrom-Json
+            if ($outbound -ne 0 -and $outcome.error_code -eq 'bookmark_probe_identity' -and $env:PREPARE_SYNTHETIC_FIXTURE -eq 'true') {
+              $env:KMREADER_KINDLE_UPLOAD_PRIVATE_SESSION = $session
+              $env:KMREADER_KINDLE_UPLOAD_PROBE_REPORT = Join-Path $report.FullName 'kindle-fixture.json'
+              $env:KMREADER_KINDLE_PROBE_UPLOAD_FIXTURE = 'true'
+              $env:KMREADER_KINDLE_PROBE_DELIVERY_MODE = 'highlight-check'
+              flutter test --no-pub test/kindle_upload_probe_test.dart
+              if ($LASTEXITCODE -eq 0) {
+                $env:KMREADER_KINDLE_MANAGEMENT_FIXTURE = 'highlight-check'
+                flutter test --no-pub test/kindle_bookmark_probe_test.dart
+                $outbound = $LASTEXITCODE
+              }
+            }
             if ($inbound -ne 0 -or $outbound -ne 0) { throw 'Kindle verification incomplete. Inspect sanitized reports.' }
           } finally {
             Remove-Item -LiteralPath $private.FullName -Recurse -Force

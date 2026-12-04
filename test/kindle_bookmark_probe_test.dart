@@ -70,6 +70,7 @@ void main() {
           'library',
           'annotations',
           'annotation-removal',
+          'highlight-check',
         }.contains(fixtureName)) {
           throw const KindleFailure('bookmark_probe_fixture_type');
         }
@@ -111,7 +112,12 @@ void main() {
 
         Json? selected = itemFor(fixtureName);
         if (checkColor && selected == null) {
-          for (final name in ['annotation-removal', 'library', 'original']) {
+          for (final name in [
+            'highlight-check',
+            'annotation-removal',
+            'library',
+            'original',
+          ]) {
             if (itemFor(name) case final item?) {
               fixtureName = name;
               selected = item;
