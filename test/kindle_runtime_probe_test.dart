@@ -232,6 +232,29 @@ Future<void> _inspectHighlightSample(
     (key, shapes) => MapEntry(key, shapes.toList()..sort()),
   );
   if (total == 0) throw const KindleFailure('highlight_sample_unavailable');
+
+  final home =
+      Platform.environment['KMREADER_DATA_DIR'] ??
+      p.join(Platform.environment['APPDATA']!, 'dev.levalue', 'KMReader');
+  final book = await repo.book(repo.library.idFor(item));
+  final file = File(
+    p.join(
+      home,
+      repo.profile.id,
+      'books',
+      repo.fileKey(book.id),
+      'source.document',
+    ),
+  );
+  final available = await file.exists();
+  report['prepared_sample_available'] = available;
+  if (available) {
+    await repo.externalDocumentPosition(book, file);
+    report['sample_imported_highlights'] = repo
+        .documentAnnotations(book)
+        .where((mark) => mark['type'] == 'kindle.highlight')
+        .length;
+  }
 }
 
 /// Read only the selected account and one already-prepared book from the
