@@ -11,6 +11,7 @@ import 'package:kmreader/core/models.dart';
 import 'package:kmreader/core/store.dart';
 import 'package:path/path.dart' as p;
 import 'package:sqlite3/sqlite3.dart';
+import 'package:xml/xml.dart';
 
 /// Opt-in personal runner check. Only the fixed metrics below may be uploaded.
 void main() {
@@ -222,6 +223,47 @@ Future<void> _inspectHighlightSample(
           time: readTime,
         ) !=
         null;
+    final response = await repo.library.client.get(
+      Uri.https(
+        'cde-ta-g7g.amazon.com',
+        '/FionaCDEServiceEngine/getAnnotations',
+        {
+          'filter': 'last_read',
+          'key': text(item['id']),
+          'type': text(item['type']),
+          'guid': text(sidecar?['guid']),
+        },
+      ),
+    );
+    final book = XmlDocument.parse(utf8.decode(response)).rootElement;
+    report['reading_device_record_shapes'] = [
+      for (final mark in book.childElements)
+        if (const {'last_read', 'most_recent_read'}.contains(mark.localName))
+          {
+            'type': mark.localName,
+            'matches_position':
+                kindleAnnotationPosition(mark.getAttribute('pos')) ==
+                lastRead?['position'],
+            'matches_second':
+                (kindleTimestamp(mark.getAttribute('annotation_time_utc'))
+                            ?.millisecondsSinceEpoch ??
+                        0) ~/
+                    1000 ==
+                readTime.millisecondsSinceEpoch ~/ 1000,
+            'time_parsed':
+                kindleTimestamp(mark.getAttribute('annotation_time_utc')) !=
+                null,
+            'time_length':
+                (mark.getAttribute('annotation_time_utc') ?? '').length,
+            'device_name_shape':
+                switch (mark.getAttribute('source_device')?.trim() ?? '') {
+                  '' => 'empty',
+                  final name when RegExp(r'^[A-Z0-9_-]{12,}$').hasMatch(name) =>
+                    'identifier',
+                  _ => 'label',
+                },
+          },
+    ];
   }
 
   final home =
