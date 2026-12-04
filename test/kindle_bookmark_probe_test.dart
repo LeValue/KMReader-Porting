@@ -96,8 +96,9 @@ void main() {
           );
           final id = text(fixture['catalog_id']);
           if (id.isEmpty ||
-              !text(fixture['title']).startsWith('KMReader test '))
+              !text(fixture['title']).startsWith('KMReader test ')) {
             return null;
+          }
           return items
               .where(
                 (item) =>
@@ -118,8 +119,9 @@ void main() {
             }
           }
         }
-        if (selected == null)
+        if (selected == null) {
           throw const KindleFailure('bookmark_probe_identity');
+        }
         final item = selected;
         final id = text(item['id']);
         transport.id = id;
