@@ -14,6 +14,10 @@ on:
         description: Optional successful production build of the checked-out source
         required: false
         type: string
+      highlight_protocol:
+        description: Inspect only the read-only highlight protocol and native annotation sources
+        type: boolean
+        default: false
 permissions:
   contents: read
   actions: read
@@ -45,7 +49,7 @@ jobs:
         with:
           python-version: '3.11'
       - name: Download the published Windows build and verify its digest
-        if: inputs.build_run == ''
+        if: inputs.build_run == '' && !inputs.highlight_protocol
         run: |
           $ErrorActionPreference = 'Stop'
           $version = '1.0.3'
@@ -63,13 +67,14 @@ jobs:
           }
           Expand-Archive "$folder/$archive" "$folder/bundle"
       - uses: actions/download-artifact@v4
-        if: inputs.build_run != ''
+        if: inputs.build_run != '' && !inputs.highlight_protocol
         with:
           name: windows
           run-id: ${{ inputs.build_run }}
           github-token: ${{ github.token }}
           path: artifacts/release-check/bundle/KMReader
       - name: Verify that the native build and the tested app source match
+        if: '!inputs.highlight_protocol'
         run: |
           $ErrorActionPreference = 'Stop'
           $build = Get-Content artifacts/release-check/bundle/KMReader/data/flutter_assets/assets/build/source.json -Raw | ConvertFrom-Json
@@ -81,6 +86,7 @@ jobs:
           Write-Host "Verified KMReader $($build.version) build $($build.build)."
       - name: Start the Windows app in an isolated profile
         id: startup
+        if: '!inputs.highlight_protocol'
         continue-on-error: true
         run: |
           ./tool/windows_startup_smoke.ps1 -Executable artifacts/release-check/bundle/KMReader/kmreader.exe -OutputDirectory (Join-Path $env:RUNNER_TEMP "kmreader-startup-$env:GITHUB_RUN_ID")
@@ -94,11 +100,13 @@ jobs:
           if ($LASTEXITCODE -ne 0) { throw 'Cannot resolve the Kindle probe dependencies.' }
       - name: Check reader and offline regression fixtures
         id: regression
+        if: '!inputs.highlight_protocol'
         continue-on-error: true
         run: |
           flutter test --no-pub test/epub_panel_layout_test.dart test/epub_navigation_test.dart test/pdf_reader_test.dart test/download_resume_test.dart test/widget_test.dart test/kindle_repository_test.dart
           if ($LASTEXITCODE -ne 0) { throw 'A release regression check failed.' }
       - name: Check Kindle readback and one synthetic highlight
+        if: '!inputs.highlight_protocol'
         env:
           KMREADER_KINDLE_HIGHLIGHT_SAMPLE: ${{ inputs.kindle_sample }}
           PREPARE_SYNTHETIC_FIXTURE: ${{ inputs.build_run != '' }}
@@ -136,6 +144,26 @@ jobs:
               }
             }
             if ($inbound -ne 0 -or $outbound -ne 0) { throw 'Kindle verification incomplete. Inspect sanitized reports.' }
+          } finally {
+            Remove-Item -LiteralPath $private.FullName -Recurse -Force
+          }
+      - name: Inspect Kindle highlight metadata without writing to Amazon
+        if: inputs.highlight_protocol
+        env:
+          KMREADER_KINDLE_HIGHLIGHT_SAMPLE: ${{ inputs.kindle_sample }}
+          KMREADER_KINDLE_HIGHLIGHT_PROTOCOL: 'true'
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $private = New-Item -ItemType Directory (Join-Path $env:RUNNER_TEMP "kmreader-protocol-$env:GITHUB_RUN_ID")
+          $report = New-Item -ItemType Directory -Force 'artifacts/release-check/report'
+          $session = Join-Path $private.FullName 'session.json'
+          try {
+            python -m tool.kindle_send_probe_bridge export $session
+            if ($LASTEXITCODE -ne 0) { throw 'The pre-existing local Kindle session is unavailable.' }
+            $env:KMREADER_KINDLE_PRIVATE_SESSION = $session
+            $env:KMREADER_KINDLE_PROBE_REPORT = Join-Path $report.FullName 'kindle-inbound.json'
+            flutter test --no-pub test/kindle_runtime_probe_test.dart
+            if ($LASTEXITCODE -ne 0) { throw 'Read-only annotation inspection failed.' }
           } finally {
             Remove-Item -LiteralPath $private.FullName -Recurse -Force
           }

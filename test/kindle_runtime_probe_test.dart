@@ -11,6 +11,7 @@ import 'package:kmreader/core/models.dart';
 import 'package:kmreader/core/store.dart';
 import 'package:path/path.dart' as p;
 import 'package:sqlite3/sqlite3.dart';
+import 'package:xml/xml.dart';
 
 /// Opt-in personal runner check. Only the fixed metrics below may be uploaded.
 void main() {
@@ -233,6 +234,10 @@ Future<void> _inspectHighlightSample(
   );
   if (total == 0) throw const KindleFailure('highlight_sample_unavailable');
 
+  if (Platform.environment['KMREADER_KINDLE_HIGHLIGHT_PROTOCOL'] == 'true') {
+    await _inspectHighlightProtocol(repo.library.client, item, sidecar, report);
+  }
+
   final home =
       Platform.environment['KMREADER_DATA_DIR'] ??
       p.join(Platform.environment['APPDATA']!, 'dev.levalue', 'KMReader');
@@ -256,6 +261,106 @@ Future<void> _inspectHighlightSample(
         .length;
   }
 }
+
+Future<void> _inspectHighlightProtocol(
+  KindleClient client,
+  Json item,
+  Json? sidecar,
+  Json report,
+) async {
+  final query = <String, String>{
+    'type': text(item['type']),
+    'key': text(item['id']),
+    if (text(sidecar?['guid']).isNotEmpty) 'guid': text(sidecar?['guid']),
+  };
+  final endpoints = {
+    'sidecar': ('sidecar', query),
+    'annotations': ('getAnnotations', query),
+    'highlights': ('getAnnotations', {...query, 'filter': 'highlight'}),
+    'last_read': ('getAnnotations', {...query, 'filter': 'last_read'}),
+  };
+  final results = <String, Json>{};
+  report['protocol_shapes'] = results;
+  for (final entry in endpoints.entries) {
+    final (path, params) = entry.value;
+    try {
+      final bytes = await client.get(
+        Uri.https(
+          'cde-ta-g7g.amazon.com',
+          '/FionaCDEServiceEngine/$path',
+          params,
+        ),
+      );
+      final body = utf8.decode(bytes, allowMalformed: true).trim();
+      final shape = <String, dynamic>{'bytes': bytes.length};
+      if (body.startsWith('{') || body.startsWith('[')) {
+        shape['format'] = 'json';
+        final root = object(jsonDecode(body));
+        final payload = object(root['payload'] ?? root);
+        shape['keys'] = _schemaNames(payload.keys);
+        final records = (payload['records'] as List? ?? []).map(object);
+        shape['records'] = records.length;
+        final recordTypes = <String, Set<String>>{};
+        for (final record in records) {
+          final type = text(record['type']);
+          final name = RegExp(r'^kindle\.[a-z_]{1,36}$').hasMatch(type)
+              ? type
+              : 'other';
+          (recordTypes[name] ??= {}).addAll(_schemaNames(record.keys));
+        }
+        shape['record_fields'] = recordTypes.map(
+          (key, value) => MapEntry(key, value.toList()..sort()),
+        );
+      } else if (body.startsWith('<')) {
+        shape['format'] = 'xml';
+        final fields = <String, Set<String>>{};
+        for (final element in XmlDocument.parse(
+          body,
+        ).descendants.whereType<XmlElement>()) {
+          final name = _schemaNames([element.name.local]).firstOrNull;
+          if (name == null || fields.length >= 30 && !fields.containsKey(name))
+            continue;
+          (fields[name] ??= {}).addAll(
+            _schemaNames(
+              element.attributes.map((attribute) => attribute.name.local),
+            ),
+          );
+        }
+        shape['elements'] = fields.map(
+          (key, value) => MapEntry(key, value.toList()..sort()),
+        );
+      } else {
+        shape['format'] = body.isEmpty ? 'empty' : 'other';
+      }
+      results[entry.key] = shape;
+    } on KindleFailure catch (error) {
+      results[entry.key] = {'status': error.status, 'failure': error.code};
+    } catch (_) {
+      results[entry.key] = {'failure': 'unrecognized_response'};
+    }
+  }
+  final local = Platform.environment['LOCALAPPDATA'];
+  final documents = Platform.environment['USERPROFILE'];
+  report['native_annotation_sources'] = {
+    'kindle_desktop':
+        local != null &&
+        Directory(p.join(local, 'Amazon', 'Kindle')).existsSync(),
+    'kindle_downloads':
+        documents != null &&
+        Directory(p.join(documents, 'Documents', 'My Kindle Content'))
+            .existsSync(),
+  };
+}
+
+List<String> _schemaNames(Iterable<String> values) =>
+    values
+        .where(
+          (value) => RegExp(r'^[A-Za-z][A-Za-z0-9_-]{0,39}$').hasMatch(value),
+        )
+        .toSet()
+        .take(30)
+        .toList()
+      ..sort();
 
 /// Read only the selected account and one already-prepared book from the
 /// installed app. The repository writes its probe state to the temporary
