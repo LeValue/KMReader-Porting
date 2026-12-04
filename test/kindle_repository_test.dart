@@ -46,6 +46,7 @@ void main() {
   late _Preparation preparation;
   var resourceRequests = 0;
   List<Json> annotations = [];
+  var echoHighlightColor = true;
   Completer<void>? delayedSidecar, sidecarStarted;
   Completer<void>? bookmarkDeleteSent, releaseBookmarkDelete;
   setUp(() async {
@@ -66,6 +67,7 @@ void main() {
     position = 12;
     resourceRequests = 0;
     annotations = [];
+    echoHighlightColor = true;
     preparation = _Preparation();
     networkUnavailable = false;
     expiredCdn = false;
@@ -218,7 +220,8 @@ void main() {
                         annotationId ?? 'generated-${mark.localName}-$sent',
                     'startPosition': '$sent',
                     'endPosition': ?end,
-                    'highlightColor': ?mark.getAttribute('color'),
+                    if (echoHighlightColor)
+                      'highlightColor': ?mark.getAttribute('color'),
                     if (mark.localName == 'note') 'text': mark.innerText,
                   });
                 }
@@ -923,6 +926,55 @@ void main() {
     expect(session.readerAnnotations.single['color'], '#3db98a');
     await session.close();
   });
+
+  for (final submitted in [false, true]) {
+    test(
+      'a highlight is confirmed without a color echo, submitted=$submitted',
+      () async {
+        echoHighlightColor = false;
+        final session = await EpubSession.open(repo, book, publication);
+        try {
+          expect(
+            session.saveAnnotation({
+              'cfi': 'epubcfi(/6/2!/4/2:2)',
+              'rangeCfi': 'epubcfi(/6/2!/4/2,:2,:5)',
+              'href': 'one.xhtml',
+              'text': 'Synthetic excerpt',
+              'kindleStart': 12,
+              'kindleEnd': 15,
+            }, color: '#e05c98'),
+            isTrue,
+          );
+          if (submitted) {
+            const key = 'kindle:annotation-outbox';
+            final pending = object(store.cached(repo.profile.id, key));
+            pending[pending.keys.single]['submitted'] = true;
+            store.cache(repo.profile.id, key, pending);
+            annotations = [
+              {
+                'type': 'kindle.highlight',
+                'annotationId': 'confirmed-on-retry',
+                'startPosition': '12.0',
+                'endPosition': 14.0,
+              },
+            ];
+          }
+          await repo.sync();
+          expect(repo.pendingCount, 0, reason: repo.syncFailure);
+          expect(writes, submitted ? 0 : 1);
+          expect(
+            repo.documentAnnotations(book).single,
+            containsPair('kindleEnd', 15),
+          );
+          expect(session.readerAnnotations.single['color'], '#e05c98');
+          await repo.sync();
+          expect(writes, submitted ? 0 : 1);
+        } finally {
+          await session.close();
+        }
+      },
+    );
+  }
 
   test(
     'an imported one-character note deletes only its linked colored highlight',

@@ -47,8 +47,15 @@ String? kindleHighlightColor(Json record) =>
     annotationColor(record['style']) ??
     annotationColor(object(record['style'])['color']);
 
+int? kindleAnnotationPosition(Object? value) {
+  final number = num.tryParse('$value');
+  if (number == null || !number.isFinite || number < 0) return null;
+  final position = number.toInt();
+  return number == position ? position : null;
+}
+
 int? kindleAnnotationEnd(Json record) {
-  final end = int.tryParse('${record['endPosition']}');
+  final end = kindleAnnotationPosition(record['endPosition']);
   return end == null || record['type'] != 'kindle.highlight' ? end : end + 1;
 }
 
@@ -90,9 +97,11 @@ final class KindleMark {
       num.tryParse('${record['startPosition']}') == start &&
       (end == null || num.tryParse('${record['endPosition']}') == end);
 
+  bool matchesContent(Json record) =>
+      sameRange(record) && (note == null || kindleNoteText(record) == note);
+
   bool matches(Json record) =>
-      sameRange(record) &&
-      (note == null || kindleNoteText(record) == note) &&
+      matchesContent(record) &&
       (color == null ||
           (kindleHighlightColor(record) ?? defaultAnnotationColor) == color);
 
@@ -109,7 +118,10 @@ final class KindleMark {
       if (end != null) 'end': '$end',
       'timestamp': timestamp,
       'id': ?annotationId,
-      if (!erase && type == 'highlight' && color != null)
+      if (!erase &&
+          type == 'highlight' &&
+          color != null &&
+          (color != defaultAnnotationColor || annotationId != null))
         'color': (_kindleColorName(color) ?? color)!,
     },
     nest: erase && annotationId == null ? null : note,
@@ -832,7 +844,7 @@ class KindleClient {
                             (annotationId == null ||
                                 record['annotationId'] == annotationId)
                       : (record) =>
-                            mark.matches(record) &&
+                            mark.matchesContent(record) &&
                             (annotationId == null ||
                                 record['annotationId'] == annotationId),
                 ) ==
@@ -1090,8 +1102,7 @@ Json _readSidecar((Uint8List, bool) input) {
               'kindle.note',
             }.contains(record['type']) &&
             text(record['annotationId']).isNotEmpty &&
-            int.tryParse('${record['startPosition']}') != null &&
-            int.parse('${record['startPosition']}') >= 0)
+            kindleAnnotationPosition(record['startPosition']) != null)
           record,
     ],
   };

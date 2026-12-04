@@ -50,12 +50,16 @@ class EpubMobilePanels extends StatefulWidget {
     required this.visible,
     required this.onDismissed,
     this.atTop = false,
+    this.opaquePanelSize,
+    this.onSheetDismiss,
   });
 
   final Widget reader;
   final Widget Function(BuildContext, BoxConstraints, double)? panel;
+  final Size Function(BoxConstraints, double)? opaquePanelSize;
   final bool visible, atTop;
   final VoidCallback onDismissed;
+  final VoidCallback? onSheetDismiss;
 
   @override
   State<EpubMobilePanels> createState() => _EpubMobilePanelsState();
@@ -65,6 +69,7 @@ class _EpubMobilePanelsState extends State<EpubMobilePanels>
     with SingleTickerProviderStateMixin {
   late final AnimationController _motion;
   bool _reducedMotion = false;
+  bool _settled = false;
 
   @override
   void initState() {
@@ -77,6 +82,11 @@ class _EpubMobilePanelsState extends State<EpubMobilePanels>
   }
 
   void _statusChanged(AnimationStatus status) {
+    final settled = status == AnimationStatus.completed;
+    if (settled != _settled) {
+      _settled = settled;
+      if (widget.opaquePanelSize != null) setState(() {});
+    }
     if (status != AnimationStatus.dismissed || widget.visible) return;
     WidgetsBinding.instance.addPostFrameCallback((_) {
       if (mounted && !widget.visible && _motion.isDismissed) {
@@ -122,16 +132,49 @@ class _EpubMobilePanelsState extends State<EpubMobilePanels>
   }
 
   @override
-  Widget build(BuildContext context) => Stack(
-    fit: StackFit.expand,
-    children: [
-      widget.reader,
-      if (widget.panel case final panel?)
-        LayoutBuilder(
-          builder: (context, bounds) {
-            final keyboard = MediaQuery.viewInsetsOf(context).bottom;
-            final atTop = widget.atTop;
-            return Padding(
+  Widget build(BuildContext context) => LayoutBuilder(
+    builder: (context, bounds) {
+      final panel = widget.panel;
+      final keyboard = panel == null
+          ? 0.0
+          : MediaQuery.viewInsetsOf(context).bottom;
+      final atTop = widget.atTop;
+      final dismiss = widget.onSheetDismiss;
+      final size = widget.opaquePanelSize?.call(bounds, keyboard);
+      // The Android platform view keeps its constraints and reading position.
+      // Omit its paint under the opaque part of a stationary sheet, leaving
+      // the rounded edge and its shadow over the live page.
+      final coveredHeight =
+          widget.visible &&
+              _settled &&
+              size != null &&
+              size.width >= bounds.maxWidth &&
+              keyboard == 0
+          ? math.max(0.0, size.height - 16)
+          : 0.0;
+      return Stack(
+        fit: StackFit.expand,
+        children: [
+          if (widget.opaquePanelSize != null)
+            ClipRect(
+              clipBehavior: coveredHeight > 0 ? Clip.hardEdge : Clip.none,
+              clipper: _ReaderPaintClip(coveredHeight, atTop),
+              child: widget.reader,
+            )
+          else
+            widget.reader,
+          if (dismiss != null)
+            AnimatedModalBarrier(
+              color: ColorTween(
+                begin: Colors.transparent,
+                end: Colors.black54,
+              ).animate(_motion),
+              onDismiss: dismiss,
+              semanticsLabel: MaterialLocalizations.of(context)
+                  .modalBarrierDismissLabel,
+            ),
+          if (panel != null)
+            Padding(
               padding: EdgeInsets.only(bottom: atTop ? 0 : keyboard),
               child: ClipRect(
                 child: Align(
@@ -153,7 +196,17 @@ class _EpubMobilePanelsState extends State<EpubMobilePanels>
                         child: ExcludeSemantics(
                           excluding: !widget.visible,
                           child: RepaintBoundary(
-                            child: panel(context, bounds, keyboard),
+                            child: dismiss == null
+                                ? panel(context, bounds, keyboard)
+                                : BottomSheet(
+                                    animationController: _motion,
+                                    backgroundColor: Colors.transparent,
+                                    elevation: 0,
+                                    showDragHandle: false,
+                                    onClosing: dismiss,
+                                    builder: (context) =>
+                                        panel(context, bounds, keyboard),
+                                  ),
                           ),
                         ),
                       ),
@@ -161,11 +214,30 @@ class _EpubMobilePanelsState extends State<EpubMobilePanels>
                   ),
                 ),
               ),
-            );
-          },
-        ),
-    ],
+            ),
+        ],
+      );
+    },
   );
+}
+
+class _ReaderPaintClip extends CustomClipper<Rect> {
+  const _ReaderPaintClip(this.coveredHeight, this.atTop);
+
+  final double coveredHeight;
+  final bool atTop;
+
+  @override
+  Rect getClip(Size size) => Rect.fromLTRB(
+    0,
+    atTop ? coveredHeight : 0,
+    size.width,
+    atTop ? size.height : size.height - coveredHeight,
+  );
+
+  @override
+  bool shouldReclip(_ReaderPaintClip oldClipper) =>
+      coveredHeight != oldClipper.coveredHeight || atTop != oldClipper.atTop;
 }
 
 class EpubDesktopPanels extends StatefulWidget {

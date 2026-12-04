@@ -49,6 +49,10 @@ EPUB are queued offline and verified by reading them back from Amazon. An
 ambiguous response triggers readback without resubmission. The queue is scoped
 to the personal document and its edition.
 
+A confirmed highlight is synchronized even if Amazon's readback omits its
+color. KMReader retains the color chosen in that installation and displays
+cloud colors on other installations when the service includes them.
+
 In an editable personal EPUB with a verified Kindle mapping, deleting a note
 also removes its linked highlight. Deleting a highlight removes the notes linked
 to it. The app keeps each removal pending until Amazon confirms that the mark is

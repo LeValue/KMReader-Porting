@@ -234,7 +234,7 @@ class KindleEditionMigration {
 
   KindleMark cloudAnnotation(Json record) {
     final type = text(record['type']);
-    final start = int.tryParse('${record['startPosition']}');
+    final start = kindleAnnotationPosition(record['startPosition']);
     var end = kindleAnnotationEnd(record);
     if (type == 'kindle.highlight' &&
         end != null &&

@@ -179,11 +179,11 @@ class KindleRepository extends Repository {
       }.contains(type)) {
         continue;
       }
-      final position = int.tryParse('${record['startPosition']}');
+      final position = kindleAnnotationPosition(record['startPosition']);
       if (position == null || text(record['annotationId']).isEmpty) continue;
       final locator = mapping.locator(position);
       if (locator == null) continue;
-      final wireEnd = int.tryParse('${record['endPosition']}');
+      final wireEnd = kindleAnnotationPosition(record['endPosition']);
       var end = kindleAnnotationEnd(record);
       // Releases that wrote an exclusive highlight endpoint can still match
       // the original local CFI without drawing one extra character.
@@ -520,9 +520,11 @@ class KindleRepository extends Repository {
             continue;
           }
         } else if (!records.any(mark.matches)) {
-          if (current['submitted'] == true) continue;
+          final submitted = current['submitted'] == true;
+          // A sidecar may confirm the range without echoing its color.
+          if (submitted && !records.any(mark.matchesContent)) continue;
           final existing = matches.firstOrNull;
-          if (existing == null || mark.color != null) {
+          if (!submitted && (existing == null || mark.color != null)) {
             _setAnnotationEdit(entry.key, {...current, 'submitted': true});
             sidecar = await library.client.pushAnnotation(
               item,

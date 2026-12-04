@@ -109,6 +109,91 @@ void main() {
     expect(dismissals, 1);
   });
 
+  testWidgets(
+    'a settled opaque sheet clips paint without changing the reader viewport',
+    (tester) async {
+      tester.view.physicalSize = const Size(400, 800);
+      tester.view.devicePixelRatio = 1;
+      addTearDown(tester.view.resetPhysicalSize);
+      addTearDown(tester.view.resetDevicePixelRatio);
+      const pageKey = ValueKey('underlying-page');
+      const listKey = ValueKey('panel-list');
+      final showing = ValueNotifier(true);
+      addTearDown(showing.dispose);
+      await tester.pumpWidget(
+        MaterialApp(
+          home: ValueListenableBuilder(
+            valueListenable: showing,
+            child: const SizedBox.expand(key: pageKey),
+            builder: (context, visible, page) => EpubMobilePanels(
+              reader: page!,
+              visible: visible,
+              opaquePanelSize: (bounds, _) => Size(bounds.maxWidth, 400),
+              onSheetDismiss: () => showing.value = false,
+              panel: (_, bounds, _) => Material(
+                child: SizedBox(
+                  width: bounds.maxWidth,
+                  height: 400,
+                  child: Column(
+                    children: [
+                      const SizedBox(
+                        height: 48,
+                        child: Center(child: Text('Contents')),
+                      ),
+                      Expanded(
+                        child: ListView.builder(
+                          key: listKey,
+                          itemCount: 40,
+                          itemExtent: 56,
+                          itemBuilder: (_, index) => Text('Chapter $index'),
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+              ),
+              onDismissed: () {},
+            ),
+          ),
+        ),
+      );
+
+      final page = find.byKey(pageKey);
+      final element = tester.element(page);
+      final viewport = tester.getRect(page);
+      ClipRect readerClip() => tester.widget<ClipRect>(
+        find.ancestor(of: page, matching: find.byType(ClipRect)).first,
+      );
+
+      expect(readerClip().clipBehavior, Clip.none);
+      await tester.pumpAndSettle();
+      expect(readerClip().clipBehavior, Clip.hardEdge);
+      expect(
+        readerClip().clipper!.getClip(viewport.size),
+        const Rect.fromLTWH(0, 0, 400, 416),
+      );
+
+      await tester.drag(find.byKey(listKey), const Offset(0, -350));
+      await tester.pumpAndSettle();
+      expect(find.text('Chapter 8').hitTestable(), findsOneWidget);
+      expect(tester.getRect(page), viewport);
+      expect(tester.element(page), same(element));
+
+      final drag = await tester.startGesture(
+        tester.getCenter(find.text('Contents')),
+      );
+      await drag.moveBy(const Offset(0, 30));
+      await drag.moveBy(const Offset(0, 100));
+      await tester.pump();
+      expect(readerClip().clipBehavior, Clip.none);
+      expect(tester.getRect(page), viewport);
+      await drag.moveBy(const Offset(0, 190));
+      await drag.up();
+      await tester.pumpAndSettle();
+      expect(showing.value, false);
+    },
+  );
+
   testWidgets('the EPUB toolbar centers progress between unequal controls', (
     tester,
   ) async {

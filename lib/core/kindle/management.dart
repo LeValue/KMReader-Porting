@@ -825,7 +825,11 @@ class KindleDocumentManager {
         }
         final bookmarks = records
             .where((r) => r['type'] == 'kindle.bookmark')
-            .map((r) => mapping.position(int.parse('${r['startPosition']}')))
+            .map(
+              (r) => mapping.position(
+                kindleAnnotationPosition(r['startPosition'])!,
+              ),
+            )
             .toSet()
             .toList();
         plan = {

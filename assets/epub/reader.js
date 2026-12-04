@@ -2535,17 +2535,17 @@ class KMReaderPageSnapshot {
     const generation = setSearchTerm(term);
     if (!searchTerm || !book) return [];
     term = searchTerm;
-    for (const contents of rendition.getContents()) {
+    visibleSearch: for (const contents of rendition.getContents()) {
       const frame = contents.document.defaultView.frameElement;
       if (!frame) continue;
       const bounds = frame.getBoundingClientRect();
-      const visible = (searchRanges.get(contents.document) || [])
-        .flatMap(hit => [...hit.range.getClientRects()])
-        .find(rect => rect.width > 0 && rect.height > 0 && rect.right + bounds.x > 0 &&
-          rect.left + bounds.x < innerWidth && rect.bottom + bounds.y > 0 && rect.top + bounds.y < innerHeight);
-      if (visible) {
-        send('searchVisible', {query: term, lower: visible.bottom + bounds.y >= innerHeight * .82});
-        break;
+      for (const hit of searchRanges.get(contents.document) || []) {
+        for (const rect of hit.range.getClientRects()) {
+          if (rect.width <= 0 || rect.height <= 0 || rect.right + bounds.x <= 0 ||
+              rect.left + bounds.x >= innerWidth || rect.bottom + bounds.y <= 0 || rect.top + bounds.y >= innerHeight) continue;
+          send('searchVisible', {query: term, lower: rect.bottom + bounds.y >= innerHeight * .82});
+          break visibleSearch;
+        }
       }
     }
     const matches = [];

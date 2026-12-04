@@ -23,6 +23,32 @@ with sync_playwright() as playwright:
     first = page.evaluate("readerMessages.filter(m=>m.type==='position').at(-1)")
     assert first['pages'] > 1, first
     assert first['changed'] is False
+    early_search = page.evaluate('''async () => {
+        const view = document.querySelector('#viewer iframe').contentWindow;
+        const read = view.Range.prototype.getClientRects;
+        const before = reader.position().start.cfi;
+        let geometryReads = 0;
+        view.Range.prototype.getClientRects = function () {
+            geometryReads++;
+            return read.call(this);
+        };
+        try {
+            reader.setReaderPanelOpen(true);
+            const matches = await reader.search('contains enough text');
+            const chapterMatches = view.CSS.highlights.get('kmreader-search').size;
+            return {geometryReads, chapterMatches, results: matches.length,
+                samePage: reader.position().start.cfi === before,
+                visible: readerMessages.some(m => m.type === 'searchVisible')};
+        } finally {
+            view.Range.prototype.getClientRects = read;
+            reader.clearSearch();
+            reader.setReaderPanelOpen(false);
+        }
+    }''')
+    assert early_search['chapterMatches'] > 50 and early_search['results'] > 50, early_search
+    assert early_search['visible'] and early_search['samePage'], early_search
+    assert early_search['geometryReads'] == 1, early_search
+    print(json.dumps({'visible_search': early_search}))
     # Inspect the publication iframe, not just the preferences JSON.
     def publication_style():
         return page.evaluate("""() => {

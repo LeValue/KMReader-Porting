@@ -97,6 +97,8 @@ class _BrowserEpubReaderState extends State<BrowserEpubReader> {
   bool _contentsOpen = false;
   bool _searchPanelCompact = false;
   bool _searchPanelAtTop = false;
+  bool get _readerPanelOpen =>
+      _contentsOpen || _sidePanel != null && !_searchPanelCompact;
   int _searchGeneration = 0;
   String _activeSearchQuery = '';
   bool _verticalWriting = false;
@@ -182,6 +184,7 @@ class _BrowserEpubReaderState extends State<BrowserEpubReader> {
       !session.layoutBusy &&
       !_turning &&
       !_settingsOpen &&
+      (force || !_readerPanelOpen) &&
       widget.repository.canApplyDocumentPosition(widget.book, force: force);
 
   Future<void> _checkKindlePosition({bool force = false}) async {
@@ -766,17 +769,81 @@ class _BrowserEpubReaderState extends State<BrowserEpubReader> {
   Future<void> _contents() async {
     final entries = _session!.document.tableOfContents;
     final collapsed = <EpubNavigationEntry>{};
-    List<(EpubNavigationEntry, int)> visibleEntries(
+    Iterable<(EpubNavigationEntry, int)> visibleEntries(
       List<EpubNavigationEntry> nodes, [
       int depth = 0,
-    ]) => [
-      for (final node in nodes) ...[
-        (node, depth),
-        if (!collapsed.contains(node))
-          ...visibleEntries(node.children, depth + 1),
-      ],
-    ];
-    var rows = visibleEntries(entries);
+    ]) sync* {
+      for (final node in nodes) {
+        yield (node, depth);
+        if (!collapsed.contains(node)) {
+          yield* visibleEntries(node.children, depth + 1);
+        }
+      }
+    }
+
+    List<(EpubNavigationEntry, int)>? rows;
+    Widget navigator(BuildContext context, VoidCallback close) =>
+        StatefulBuilder(
+          builder: (context, update) {
+            final visible = rows ??= visibleEntries(entries).toList();
+            void go(EpubLocation location) {
+              close();
+              unawaited(
+                _call(
+                  'display',
+                  _session!.relativeHref(
+                    location.path,
+                    fragment: location.fragment,
+                  ),
+                ),
+              );
+            }
+
+            return ListView.builder(
+              itemCount: visible.length,
+              itemBuilder: (context, index) {
+                final (entry, depth) = visible[index];
+                final location = entry.location;
+                final expandable = entry.children.isNotEmpty;
+                return ListTile(
+                  contentPadding: EdgeInsetsDirectional.fromSTEB(
+                    16 + min(depth, 6) * 14.0,
+                    0,
+                    16,
+                    0,
+                  ),
+                  leading: expandable
+                      ? Icon(
+                          collapsed.contains(entry)
+                              ? Icons.chevron_right
+                              : Icons.expand_more,
+                        )
+                      : null,
+                  title: Text(entry.title),
+                  trailing: expandable && location != null
+                      ? IconButton(
+                          tooltip: tr(context, 'Go to section'),
+                          icon: const Icon(CupertinoIcons.arrow_right_circle),
+                          onPressed: () => go(location),
+                        )
+                      : null,
+                  onTap: expandable
+                      ? () => update(() {
+                          if (!collapsed.remove(entry)) collapsed.add(entry);
+                          rows = null;
+                        })
+                      : location == null
+                      ? null
+                      : () => go(location),
+                );
+              },
+            ).withWheelScrolling();
+          },
+        );
+    if (Platform.isAndroid) {
+      await _showReaderPanel('Table of Contents', navigator);
+      return;
+    }
     _contentsOpen = true;
     _updatePreviewBudget();
     try {
@@ -788,48 +855,7 @@ class _BrowserEpubReaderState extends State<BrowserEpubReader> {
         builder: (context) => ReaderSafeArea(
           child: SizedBox(
             height: MediaQuery.sizeOf(context).height * .75,
-            child: StatefulBuilder(
-              builder: (context, update) => ListView.builder(
-                itemCount: rows.length,
-                itemBuilder: (context, index) {
-                  final (entry, depth) = rows[index];
-                  final location = entry.location;
-                  final expandable = entry.children.isNotEmpty;
-                  final collapsedEntry = collapsed.contains(entry);
-                  return ListTile(
-                    contentPadding: EdgeInsetsDirectional.fromSTEB(
-                      16 + min(depth, 6) * 14.0,
-                      0,
-                      16,
-                      0,
-                    ),
-                    leading: expandable
-                        ? Icon(
-                            collapsedEntry
-                                ? Icons.chevron_right
-                                : Icons.expand_more,
-                          )
-                        : null,
-                    title: Text(entry.title),
-                    trailing: expandable && location != null
-                        ? IconButton(
-                            tooltip: tr(context, 'Go to section'),
-                            icon: const Icon(CupertinoIcons.arrow_right_circle),
-                            onPressed: () => go(location),
-                          )
-                        : null,
-                    onTap: expandable
-                        ? () => update(() {
-                            if (!collapsed.remove(entry)) collapsed.add(entry);
-                            rows = visibleEntries(entries);
-                          })
-                        : location == null
-                        ? null
-                        : () => go(location),
-                  );
-                },
-              ).withWheelScrolling(),
-            ),
+            child: navigator(context, () => Navigator.pop(context)),
           ),
         ),
       );
@@ -837,16 +863,6 @@ class _BrowserEpubReaderState extends State<BrowserEpubReader> {
       _contentsOpen = false;
       _updatePreviewBudget();
     }
-  }
-
-  void go(EpubLocation location) {
-    Navigator.pop(context);
-    unawaited(
-      _call(
-        'display',
-        _session!.relativeHref(location.path, fragment: location.fragment),
-      ),
-    );
   }
 
   Future<List<Json>> _searchBook(String query) async {
@@ -858,6 +874,29 @@ class _BrowserEpubReaderState extends State<BrowserEpubReader> {
     final value = await _call('search', query);
     final decoded = value is String ? jsonDecode(value) : value;
     return (decoded as List? ?? []).map(object).toList();
+  }
+
+  (String?, TextSpan) _searchPreview(Json hit, RegExp pattern) {
+    final excerpt = text(hit['excerpt']);
+    final parts = <TextSpan>[];
+    var start = 0;
+    for (final match in pattern.allMatches(excerpt)) {
+      parts.add(TextSpan(text: excerpt.substring(start, match.start)));
+      parts.add(
+        TextSpan(
+          text: match.group(0),
+          style: const TextStyle(fontWeight: FontWeight.w700),
+        ),
+      );
+      start = match.end;
+    }
+    parts.add(TextSpan(text: excerpt.substring(start)));
+    final session = _session!;
+    final section = session.chapterFor(text(hit['href']));
+    return (
+      section < 0 ? null : session.document.chapters[section].title,
+      TextSpan(children: parts),
+    );
   }
 
   Future<(ui.Image, int)?> _capturePageBeforeResize() async {
@@ -1008,28 +1047,38 @@ class _BrowserEpubReaderState extends State<BrowserEpubReader> {
     );
   }
 
+  Size _mobilePanelSize(BoxConstraints bounds, double keyboard) {
+    final height = switch (_sidePanelTitle) {
+      'Search' =>
+        _searchPanelCompact
+            ? 48.0
+            : _activeSearchQuery.isEmpty || keyboard > 0
+            ? 62.0
+            : bounds.maxHeight * .56,
+      'Table of Contents' => bounds.maxHeight * .75,
+      _ => bounds.maxHeight * .50,
+    };
+    return Size(
+      min(620, bounds.maxWidth),
+      min(height, max(0.0, bounds.maxHeight - keyboard)),
+    );
+  }
+
   Widget _mobilePanel(
     BuildContext context,
     BoxConstraints bounds,
     double keyboard,
   ) {
     final top = _searchPanelCompact && _searchPanelAtTop;
-    final search = _sidePanelTitle == 'Search';
-    final height = search
-        ? _searchPanelCompact
-              ? 48.0
-              : _activeSearchQuery.isEmpty || keyboard > 0
-              ? 62.0
-              : bounds.maxHeight * .56
-        : bounds.maxHeight * .50;
+    final size = _mobilePanelSize(bounds, keyboard);
     return Semantics(
       container: true,
       label: tr(context, _sidePanelTitle ?? 'Reading controls'),
       child: Focus(
         focusNode: _panelFocus,
         child: SizedBox(
-          width: min(620, bounds.maxWidth),
-          height: min(height, max(0.0, bounds.maxHeight - keyboard)),
+          width: size.width,
+          height: size.height,
           child: Material(
             elevation: 6,
             color: Theme.of(context).colorScheme.surface,
@@ -1075,6 +1124,10 @@ class _BrowserEpubReaderState extends State<BrowserEpubReader> {
         visible: _sidePanel != null && !_sidePanelClosing,
         atTop: _searchPanelCompact && _searchPanelAtTop,
         onDismissed: _finishClosingSidePanel,
+        opaquePanelSize: Platform.isAndroid ? _mobilePanelSize : null,
+        onSheetDismiss: _sidePanelTitle == 'Table of Contents'
+            ? _closeSidePanel
+            : null,
       );
     }
     return EpubDesktopPanels(
@@ -1121,12 +1174,7 @@ class _BrowserEpubReaderState extends State<BrowserEpubReader> {
 
   void _updatePreviewBudget() {
     if (!mounted || !(Platform.isAndroid || Platform.isIOS)) return;
-    unawaited(
-      _call(
-        'setReaderPanelOpen',
-        _contentsOpen || _sidePanel != null && !_searchPanelCompact,
-      ),
-    );
+    unawaited(_call('setReaderPanelOpen', _readerPanelOpen));
   }
 
   void _finishClosingSidePanel() {
@@ -1206,6 +1254,7 @@ class _BrowserEpubReaderState extends State<BrowserEpubReader> {
     final desktop = Platform.isWindows;
     var query = initial.trim(), submitted = query;
     final input = TextEditingController(text: query);
+    final previews = <int, (String?, TextSpan)>{};
     Future<List<Json>>? request = query.isEmpty ? null : _searchBook(query);
     await _showReaderPanel(
       'Search',
@@ -1216,6 +1265,7 @@ class _BrowserEpubReaderState extends State<BrowserEpubReader> {
             if (value.isEmpty) return;
             update(() {
               submitted = value;
+              previews.clear();
               request = _searchBook(value);
             });
             if (!desktop) FocusScope.of(context).unfocus();
@@ -1332,36 +1382,21 @@ class _BrowserEpubReaderState extends State<BrowserEpubReader> {
                               );
                             }
                             final hit = matches[index - 1];
-                            final excerpt = text(hit['excerpt']);
-                            final parts = <TextSpan>[];
-                            var start = 0;
-                            for (final match in pattern.allMatches(excerpt)) {
-                              parts.add(
-                                TextSpan(
-                                  text: excerpt.substring(start, match.start),
-                                ),
-                              );
-                              parts.add(
-                                TextSpan(
-                                  text: match.group(0),
-                                  style: const TextStyle(
-                                    fontWeight: FontWeight.w700,
-                                  ),
-                                ),
-                              );
-                              start = match.end;
-                            }
-                            parts.add(TextSpan(text: excerpt.substring(start)));
-                            final section = _session!.chapterFor(
-                              text(hit['href']),
+                            final (chapterTitle, snippet) = previews
+                                .putIfAbsent(
+                                  index,
+                                  () => _searchPreview(hit, pattern),
+                                );
+                            const corners = BorderRadius.all(
+                              Radius.circular(10),
                             );
                             return Material(
-                              borderRadius: BorderRadius.circular(10),
+                              borderRadius: corners,
                               color: Theme.of(context)
                                   .colorScheme
                                   .surfaceContainerLow,
-                              clipBehavior: Clip.antiAlias,
                               child: InkWell(
+                                borderRadius: corners,
                                 onTap: () {
                                   FocusScope.of(context).unfocus();
                                   if (!Platform.isWindows && mounted) {
@@ -1376,19 +1411,16 @@ class _BrowserEpubReaderState extends State<BrowserEpubReader> {
                                     crossAxisAlignment:
                                         CrossAxisAlignment.stretch,
                                     children: [
-                                      if (section >= 0) ...[
+                                      if (chapterTitle != null) ...[
                                         Text(
-                                          _session!
-                                              .document
-                                              .chapters[section]
-                                              .title,
+                                          chapterTitle,
                                           style: Theme.of(context)
                                               .textTheme
                                               .labelMedium,
                                         ),
                                         const SizedBox(height: 5),
                                       ],
-                                      Text.rich(TextSpan(children: parts)),
+                                      Text.rich(snippet),
                                     ],
                                   ),
                                 ),
