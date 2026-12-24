@@ -377,7 +377,10 @@ class KMReaderSheetEffect {
     const wave=Math.sin(Math.PI*p),edge=this.style==='cover'?-this.sign:upperOld?this.sign:-this.sign;
     return [0,1].map(i=>{
       const upper=(i===0)===upperOld;
-      const progress=i===0?(this.style==='cover'?0:-p):1-p;
+      // The top sheet tracks the pointer. Slide reveals a second sheet
+      // travelling at one tenth of that speed, in either reading direction.
+      const travel=i===0?-p:1-p;
+      const progress=upper?travel:this.style==='slide'?travel*.1:0;
       const offset=this.sign*progress*this.width;
       return {transform:`translate3d(${offset}px,0,0)`,zIndex:upper?'2':'1',
         filter:upper?`drop-shadow(${edge*10}px 0 24px rgba(0,0,0,${.20*wave}))`:`brightness(${1-.10*wave})`};

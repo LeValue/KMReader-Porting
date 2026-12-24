@@ -505,6 +505,124 @@ void main() {
     },
     variant: TargetPlatformVariant.only(TargetPlatform.windows),
   );
+  testWidgets(
+    'Windows rebuilds both curl faces after resize and cancels a stale fold',
+    (tester) async {
+      tester.view.devicePixelRatio = 1;
+      tester.view.physicalSize = const Size(680, 540);
+      addTearDown(tester.view.resetDevicePixelRatio);
+      addTearDown(tester.view.resetPhysicalSize);
+      final directory = Directory.systemTemp.createTempSync('reader-resize-');
+      final store = LocalStore(sqlite3.openInMemory());
+      const profile = ServerProfile(
+        id: 'resize',
+        name: 'Fixture',
+        url: 'https://example.invalid',
+        email: '',
+        authentication: Authentication.apiKey,
+      );
+      final repository = FixtureRepository(
+        profile: profile,
+        store: store,
+        directory: directory,
+        api: KomgaApi(
+          Uri.parse(profile.url),
+          authentication: profile.authentication,
+          credential: '',
+        ),
+      )..setOffline(true);
+      addTearDown(() {
+        repository.dispose();
+        store.close();
+        directory.deleteSync(recursive: true);
+      });
+      await tester.pumpWidget(
+        MaterialApp(
+          home: ReaderPage(
+            repository: repository,
+            rasterPages: _LocalPages(),
+            initialPreferences: const ReaderPreferences(
+              spread: true,
+              pageLayout: 'dual-forced',
+              transition: 'curl',
+              useSeriesDirection: false,
+            ),
+            book: Book({
+              'id': 'resize',
+              'media': {'pagesCount': 6},
+            }),
+          ),
+        ),
+      );
+      final controller = tester
+          .widget<PageView>(find.byType(PageView))
+          .controller!;
+      Future<void> checkFaces() async {
+        final size = tester.view.physicalSize;
+        final scale = tester.view.devicePixelRatio;
+        for (var i = 0; i < 80; i++) {
+          await tester.pump(const Duration(milliseconds: 20));
+          await tester.runAsync(
+            () => Future<void>.delayed(const Duration(milliseconds: 10)),
+          );
+          final transition = tester.widget<ReaderPageTransition>(
+            find.byType(ReaderPageTransition),
+          );
+          final turn = transition.prepare!(1);
+          if (turn == null) continue;
+          try {
+            for (final image in [turn.before, turn.after]) {
+              expect(image.width, size.width);
+              expect(image.height, size.height);
+            }
+            final paper = size / scale;
+            expect(turn.bounds.left, closeTo(paper.width / 2, .01));
+            expect(turn.backBounds!.right, closeTo(turn.bounds.left, .01));
+            expect(
+              turn.bounds.height,
+              closeTo(paper.height.clamp(0, paper.width * .75), .01),
+            );
+            return;
+          } finally {
+            turn.before.dispose();
+            turn.after.dispose();
+          }
+        }
+        fail('Missing prepared spread for $size at $scale');
+      }
+
+      await checkFaces();
+      tester.view.physicalSize = const Size(1200, 720);
+      await checkFaces();
+      final drag = await tester.startGesture(
+        const Offset(1010, 170),
+        kind: ui.PointerDeviceKind.mouse,
+      );
+      await drag.moveBy(const Offset(-150, 25));
+      await tester.pump();
+      await drag.moveBy(const Offset(-100, 25));
+      await tester.pump();
+      Iterable<PageTurnPainter> folds() => tester
+          .widgetList<CustomPaint>(find.byType(CustomPaint))
+          .map((w) => w.painter)
+          .whereType<PageTurnPainter>();
+      expect(folds().single.before.width, 1200);
+      tester.view.devicePixelRatio = 1.25;
+      tester.view.physicalSize = const Size(1500, 900);
+      await tester.pump();
+      expect(folds(), isEmpty);
+      await drag.up();
+      await checkFaces();
+      expect(controller.page, 0);
+      await tester.sendKeyEvent(LogicalKeyboardKey.arrowRight);
+      await tester.pump();
+      expect(folds().single.after!.width, 1500);
+      await tester.pumpAndSettle();
+      expect(controller.page, 1);
+      await tester.pumpWidget(const SizedBox());
+    },
+    variant: TargetPlatformVariant.only(TargetPlatform.windows),
+  );
   for (final style in ['slide', 'cover']) {
     testWidgets(
       'automatic $style handles late frames and contact during flight',

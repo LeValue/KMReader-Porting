@@ -4,8 +4,10 @@ import 'package:flutter/material.dart';
 
 import '../../core/page_motion.dart';
 
-/// Slide keeps both sheets at the scroll position. Cover holds the lower sheet
-/// still while the upper sheet follows the scroll position.
+/// The leading edge travels from the outside of the lower page to the
+/// inside of the upper one. Both pages are centered, even at different fits.
+double coverTravel(Rect lower, Rect upper) => (lower.width + upper.width) / 2;
+
 class CoverPage extends StatelessWidget {
   const CoverPage({
     super.key,
@@ -16,6 +18,7 @@ class CoverPage extends StatelessWidget {
     required this.child,
     this.motion = const PageMotion(),
     this.cover = true,
+    this.paperBounds,
   });
   final PageController controller;
   final int index;
@@ -23,6 +26,7 @@ class CoverPage extends StatelessWidget {
   final Color background;
   final Widget child;
   final PageMotion motion;
+  final Rect Function(Size, int)? paperBounds;
   @override
   Widget build(BuildContext context) => LayoutBuilder(
     builder: (context, constraints) => AnimatedBuilder(
@@ -33,47 +37,87 @@ class CoverPage extends StatelessWidget {
             controller.hasClients && controller.position.hasContentDimensions
             ? controller.page ?? controller.initialPage.toDouble()
             : controller.initialPage.toDouble();
-        final offset = page - index,
-            sign = reverse ? -1.0 : 1.0,
-            w = constraints.maxWidth;
-        final moving = page % 1 > .001 && page % 1 < .999;
+        final size = constraints.biggest;
+        final viewport = Offset.zero & size;
+        final offset = page - index, sign = reverse ? -1.0 : 1.0;
+        final p = page - page.floor();
+        final moving = p > 0 && offset.abs() < 1;
         final lower = cover ? offset >= 0 : offset < 0;
-        final sheet = CustomPaint(
-          foregroundPainter: _PageShade(
-            offset,
-            reverse,
-            cover,
-            moving && lower,
-          ),
-          child: child!,
-        );
+        var correction = 0.0;
+        var clip = viewport;
+        var shadow = viewport;
+        var edge = 0.0;
+        if (moving && cover) {
+          final first = paperBounds?.call(size, page.floor()) ?? viewport;
+          final last = paperBounds?.call(size, page.ceil()) ?? viewport;
+          final travel = coverTravel(first, last);
+          edge = reverse ? first.left + p * travel : first.right - p * travel;
+          // Cancel the PageView offset and move only the incoming artwork.
+          // Clip both layers at the same seam, keeping letterboxing outside.
+          final shift = lower ? 0.0 : sign * (1 - p) * travel;
+          correction = offset * size.width * sign + shift;
+          final window = Rect.lerp(first, last, p)!;
+          final leftSide = lower != reverse;
+          clip = Rect.fromLTRB(
+            (leftSide ? window.left : edge) - shift,
+            0,
+            (leftSide ? edge : window.right) - shift,
+            size.height,
+          );
+          shadow = first;
+        } else if (moving && lower) {
+          // Slide keeps the earlier sheet on top. The later one is painted
+          // last by the sliver, so reveal only its exposed strip.
+          correction = .9 * offset * size.width * sign;
+          edge = reverse ? size.width - correction : -correction;
+          clip = Rect.fromLTRB(
+            reverse ? 0 : edge,
+            0,
+            reverse ? edge : size.width,
+            size.height,
+          );
+        }
         return Transform.translate(
-          offset: Offset(moving && cover && lower ? offset * w * sign : 0, 0),
-          child: sheet,
+          offset: Offset(correction, 0),
+          child: ClipRect(
+            clipper: _SheetClip(clip),
+            child: CustomPaint(
+              foregroundPainter: moving && lower
+                  ? _PageShade(p, edge, shadow, cover != reverse)
+                  : null,
+              child: child!,
+            ),
+          ),
         );
       },
     ),
   );
 }
 
+class _SheetClip extends CustomClipper<Rect> {
+  const _SheetClip(this.rect);
+  final Rect rect;
+  @override
+  Rect getClip(Size size) => rect;
+  @override
+  bool shouldReclip(_SheetClip old) => rect != old.rect;
+}
+
 class _PageShade extends CustomPainter {
-  const _PageShade(this.offset, this.reverse, this.cover, this.active);
-  final double offset;
-  final bool reverse, cover, active;
+  const _PageShade(this.progress, this.seam, this.paper, this.left);
+  final double progress, seam;
+  final Rect paper;
+  final bool left;
   @override
   void paint(Canvas canvas, Size size) {
-    if (!active) return;
-    final p = (cover ? offset : 1 + offset).clamp(0.0, 1.0);
-    final wave = math.sin(math.pi * p);
-    final edge = cover ? (1 - p) * size.width : 0.0;
-    final seam = reverse ? size.width - edge : edge;
-    final direction = (cover ? -1.0 : 1.0) * (reverse ? -1 : 1);
+    final wave = math.sin(math.pi * progress);
+    final direction = left ? -1 : 1;
     canvas.drawRect(
-      Offset.zero & size,
+      paper,
       Paint()..color = Colors.black.withValues(alpha: .08 * wave),
     );
     canvas.drawRect(
-      Offset.zero & size,
+      paper,
       Paint()
         ..shader =
             LinearGradient(
@@ -91,7 +135,7 @@ class _PageShade extends CustomPainter {
             ).createShader(
               Rect.fromPoints(
                 Offset(seam, 0),
-                Offset(seam + direction * size.width * .45, size.height),
+                Offset(seam + direction * paper.width * .45, size.height),
               ),
             ),
     );
@@ -99,8 +143,8 @@ class _PageShade extends CustomPainter {
 
   @override
   bool shouldRepaint(_PageShade old) =>
-      offset != old.offset ||
-      reverse != old.reverse ||
-      cover != old.cover ||
-      active != old.active;
+      progress != old.progress ||
+      seam != old.seam ||
+      paper != old.paper ||
+      left != old.left;
 }

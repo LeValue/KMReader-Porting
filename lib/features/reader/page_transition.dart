@@ -37,6 +37,7 @@ class ReaderPageTransition extends StatefulWidget {
     this.canTurn,
     this.capture,
     this.captureImage,
+    this.onViewportChanged,
     this.geometry,
     this.motion = const PageMotion(),
     this.fadeSinglePageCurl = false,
@@ -46,6 +47,7 @@ class ReaderPageTransition extends StatefulWidget {
   final Widget child;
   final Future<Uint8List?> Function()? capture;
   final Future<ui.Image?> Function()? captureImage;
+  final VoidCallback? onViewportChanged;
   final ({Rect sheet, Rect? back, Rect? stationary}) Function(Size, int)?
   geometry;
   final PageMotion motion;
@@ -67,6 +69,8 @@ class ReaderPageTransitionState extends State<ReaderPageTransition>
   int _direction = 1;
   bool _running = false, _interrupt = false, _previewReady = true;
   _CurlDrag? _activeDrag;
+  (Size, double)? _viewport;
+  bool _resized = false;
   void cancelGesture() {
     _activeDrag?.cancel();
     _animation.stop(canceled: true);
@@ -122,6 +126,7 @@ class ReaderPageTransitionState extends State<ReaderPageTransition>
     }
     if (widget.canTurn?.call(direction) == false) return;
     _running = true;
+    _resized = false;
     _fadeSinglePageCurl = widget.fadeSinglePageCurl;
     _interrupt = _queue.isNotEmpty;
     ui.Image? before, after;
@@ -223,6 +228,7 @@ class ReaderPageTransitionState extends State<ReaderPageTransition>
     if (_running || widget.canTurn?.call(drag.physical) == false) return;
     _activeDrag = drag;
     _running = true;
+    _resized = false;
     _fadeSinglePageCurl = widget.fadeSinglePageCurl;
     _previewReady = false;
     ui.Image? before, after;
@@ -259,10 +265,11 @@ class ReaderPageTransitionState extends State<ReaderPageTransition>
           _animation.value = 0;
         });
         await WidgetsBinding.instance.endOfFrame;
+        if (!mounted || drag.canceled) return;
         previewed = await drag.preview(drag.delta);
-        if (!previewed) return;
+        if (!mounted || !previewed || drag.canceled) return;
         after = await _capture();
-        if (!mounted) return;
+        if (!mounted || drag.canceled) return;
         setState(() {
           _after = after;
           _previewReady = true;
@@ -336,35 +343,54 @@ class ReaderPageTransitionState extends State<ReaderPageTransition>
   }
 
   @override
-  Widget build(BuildContext context) => Stack(
-    fit: StackFit.expand,
-    children: [
-      widget.child,
-      if (_before != null)
-        Positioned.fill(
-          child: IgnorePointer(
-            child: AnimatedBuilder(
-              animation: _animation,
-              builder: (context, _) => CustomPaint(
-                painter: PageTurnPainter(
-                  _before!,
-                  _after,
-                  _animation.value,
-                  _style,
-                  _direction,
-                  motion: widget.motion,
-                  foldSlope: _activeDrag?.slope ?? 0,
-                  grabY: _grabY,
-                  sheetBounds: _sheetBounds,
-                  backBounds: _backBounds,
-                  stationaryBounds: _stationaryBounds,
-                  fadeSinglePageCurl: _fadeSinglePageCurl,
+  Widget build(BuildContext context) => LayoutBuilder(
+    builder: (context, constraints) {
+      final viewport = (
+        constraints.biggest,
+        MediaQuery.devicePixelRatioOf(context),
+      );
+      if (_viewport != null && viewport != _viewport) {
+        // Never paint a previous window's textures on the new mesh, even for
+        // the first frame of a resize or a change of monitor scale.
+        if (_running) {
+          _resized = true;
+          _interrupt = true;
+          cancelGesture();
+        }
+        widget.onViewportChanged?.call();
+      }
+      _viewport = viewport;
+      return Stack(
+        fit: StackFit.expand,
+        children: [
+          widget.child,
+          if (_before != null && !_resized)
+            Positioned.fill(
+              child: IgnorePointer(
+                child: AnimatedBuilder(
+                  animation: _animation,
+                  builder: (context, _) => CustomPaint(
+                    painter: PageTurnPainter(
+                      _before!,
+                      _after,
+                      _animation.value,
+                      _style,
+                      _direction,
+                      motion: widget.motion,
+                      foldSlope: _activeDrag?.slope ?? 0,
+                      grabY: _grabY,
+                      sheetBounds: _sheetBounds,
+                      backBounds: _backBounds,
+                      stationaryBounds: _stationaryBounds,
+                      fadeSinglePageCurl: _fadeSinglePageCurl,
+                    ),
+                  ),
                 ),
               ),
             ),
-          ),
-        ),
-    ],
+        ],
+      );
+    },
   );
 }
 
@@ -469,8 +495,7 @@ class PageTurnPainter extends CustomPainter {
         ? 1 - settle
         : 1.0;
     final hinge = direction > 0 ? bounds.left : bounds.right;
-    final width = math.max(bounds.width, back?.width ?? 0);
-    final height = math.max(bounds.height, back?.height ?? 0);
+    final width = bounds.width, height = bounds.height;
     // Retire subpixel geometry at the exact destination. A fixed mesh cell
     // straddling the front/back normal can otherwise leave a whole old-ink
     // triangle after the real fold is smaller than a quarter texture pixel.
@@ -479,7 +504,7 @@ class PageTurnPainter extends CustomPainter {
       (after?.width ?? before.width) / size.width,
     );
     if (width * (1 - p) * resolution < .25) return;
-    CurlProjection projection(double hinge) => CurlProjection(
+    final front = CurlProjection(
       width: width,
       height: height,
       progress: p,
@@ -495,7 +520,6 @@ class PageTurnPainter extends CustomPainter {
                     : size.width - bounds.right + 16)
           : 0,
     );
-    final front = projection(hinge);
 
     // Letterbox pixels stay outside the sheet, and are revealed by the same
     // fold as the artwork. A differently sized next page must not instantly
@@ -555,12 +579,9 @@ class PageTurnPainter extends CustomPainter {
       canvas.restore();
     }
 
-    void sheet(
-      Rect rect,
-      CurlProjection projection, {
-      required bool reverseFace,
-      required bool onlyBack,
-    }) {
+    // Classify each triangle once. Both faces must meet at the very same
+    // vertices even when their fitted texture bounds differ by a subpixel.
+    void drawSheet() {
       const columns = 96, rows = 20, count = (columns + 1) * (rows + 1);
       final positions = Float32List(count * 2),
           textures = Float32List(count * 2);
@@ -568,23 +589,28 @@ class PageTurnPainter extends CustomPainter {
           normals = Float32List(count),
           depths = Float32List(count);
       final frontIndices = <int>[], backIndices = <int>[];
-      final source = reverseFace ? after! : before;
+      final reverseTextures = back == null ? null : Float32List(count * 2);
       for (var col = 0; col <= columns; col++) {
-        final fraction = col / columns;
-        final x =
-            rect.left +
-            rect.width *
-                ((direction > 0) != reverseFace ? fraction : 1 - fraction);
+        final fraction = direction > 0 ? col / columns : 1 - col / columns;
+        final x = bounds.left + width * fraction;
         for (var row = 0; row <= rows; row++) {
-          final y = rect.top + rect.height * row / rows;
-          final point = projection.point(x, y, back: reverseFace);
+          final y = bounds.top + height * row / rows;
+          final point = front.point(x, y);
           final i = col * (rows + 1) + row, j = i * 2;
           positions[j] = point.x;
           positions[j + 1] = point.y;
-          // Absolute fitted coordinates preserve scale on both faces. Never
-          // stretch the incoming image to the outgoing page's rectangle.
-          textures[j] = x * source.width / size.width;
-          textures[j + 1] = y * source.height / size.height;
+          textures[j] = x * before.width / size.width;
+          textures[j + 1] = y * before.height / size.height;
+          if (back != null) {
+            reverseTextures![j] =
+                (back.right - fraction * back.width) *
+                after!.width /
+                size.width;
+            reverseTextures[j + 1] =
+                (back.top + back.height * row / rows) *
+                after!.height /
+                size.height;
+          }
           normals[i] = math.cos(point.angle);
           depths[i] = point.z;
           final shade =
@@ -596,7 +622,6 @@ class PageTurnPainter extends CustomPainter {
       }
       void triangle(int a, int b, int c) {
         final isBack = normals[a] + normals[b] + normals[c] < 0;
-        if (onlyBack && !isBack || !onlyBack && back != null && isBack) return;
         (isBack ? backIndices : frontIndices).addAll([a, b, c]);
       }
 
@@ -635,10 +660,12 @@ class PageTurnPainter extends CustomPainter {
       }
       void draw(List<int> indices, bool backside) {
         if (indices.isEmpty) return;
+        final reverseFace = backside && reverseTextures != null;
+        final source = reverseFace ? after! : before;
         final mesh = ui.Vertices.raw(
           ui.VertexMode.triangles,
           positions,
-          textureCoordinates: textures,
+          textureCoordinates: reverseFace ? reverseTextures : textures,
           colors: colors,
           indices: Uint16List.fromList(indices),
         );
@@ -682,15 +709,7 @@ class PageTurnPainter extends CustomPainter {
       draw(backIndices, true);
     }
 
-    sheet(bounds, front, reverseFace: false, onlyBack: false);
-    if (back != null) {
-      sheet(
-        back,
-        projection(direction > 0 ? back.right : back.left),
-        reverseFace: true,
-        onlyBack: true,
-      );
-    }
+    drawSheet();
   }
 
   void _shadow(Canvas canvas, Size size, double edge) {

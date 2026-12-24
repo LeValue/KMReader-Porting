@@ -86,10 +86,10 @@ class _ReaderPageState extends State<ReaderPage>
   bool _pageFlightActive = false;
   int _pageFlightGeneration = 0;
   void _advancePageFlight() {
-    if (_pageFlightActive &&
-        _pages.hasClients &&
-        (_pages.position.pixels - _pageFlight.value).abs() > .001) {
-      _pages.jumpTo(_pageFlight.value);
+    if (!_pageFlightActive || !_pages.hasClients) return;
+    final pixels = _pageFlight.value * _pages.position.viewportDimension;
+    if ((_pages.position.pixels - pixels).abs() > .001) {
+      _pages.jumpTo(pixels);
     }
   }
 
@@ -113,14 +113,14 @@ class _ReaderPageState extends State<ReaderPage>
     _stopPageFlight();
     final generation = _pageFlightGeneration;
     _pageFlightActive = true;
-    _pageFlight.value = _pages.position.pixels;
+    _pageFlight.value = _pages.page ?? _viewIndex.toDouble();
     unawaited(() async {
       try {
         await _pageFlight
             .animateWith(
               ReaderMotionSimulation(
                 _pageFlight.value,
-                index * _pages.position.viewportDimension,
+                index.toDouble(),
                 Duration(milliseconds: _session.preferences.motion.duration),
               ),
             )
@@ -139,6 +139,13 @@ class _ReaderPageState extends State<ReaderPage>
   final _curl = GlobalKey<ReaderPageTransitionState>();
   final _pageBoundary = GlobalKey();
   Future<ui.Image?> _capturePageImage() async {
+    final view = _pages.hasClients
+        ? _pages.page?.round() ?? _viewIndex
+        : _viewIndex;
+    if (!_artworkReady(view)) {
+      await _waitVisibleArtwork(view);
+      if (!mounted || !_artworkReady(view)) return null;
+    }
     final boundary = _pageBoundary.currentContext?.findRenderObject();
     if (boundary is! RenderRepaintBoundary || boundary.debugNeedsPaint) {
       return null;
@@ -152,7 +159,13 @@ class _ReaderPageState extends State<ReaderPage>
   }
 
   List<double> _viewAspects(int index) {
-    if (_split) return [_parts[index].aspect];
+    if (_split) {
+      final part = _parts[index];
+      final aspect = part.half == 0
+          ? _aspects[part.page] ?? part.aspect
+          : part.aspect;
+      return [_session.preferences.rotation.isOdd ? 1 / aspect : aspect];
+    }
     final first = _session.firstPage(index);
     return [
           for (var i = 0; i < _session.visiblePages(index); i++)
@@ -194,16 +207,24 @@ class _ReaderPageState extends State<ReaderPage>
     });
   }
 
+  bool _artworkReady(int view) {
+    if (view < 0 || view >= _viewCount) return false;
+    final first = _split ? _parts[view].page : _session.firstPage(view);
+    final count = _split ? 1 : _session.visiblePages(view);
+    for (var i = 0; i < count; i++) {
+      if (!_readyPages.contains(first + i)) return false;
+    }
+    return true;
+  }
+
   Future<void> _waitVisibleArtwork([int? target]) async {
     final view = target ?? _viewIndex;
     final started = DateTime.now();
+    final frames = _frames;
     while (mounted &&
+        identical(frames, _frames) &&
         DateTime.now().difference(started) < const Duration(seconds: 3)) {
-      final first = _split ? _parts[view].page : _session.firstPage(view);
-      final count = _split ? 1 : _session.visiblePages(view);
-      if (List.generate(count, (i) => first + i)
-          .where((page) => page <= widget.book.pages)
-          .every(_readyPages.contains)) {
+      if (_artworkReady(view)) {
         await WidgetsBinding.instance.endOfFrame;
         return;
       }
@@ -211,10 +232,26 @@ class _ReaderPageState extends State<ReaderPage>
     }
   }
 
-  final _frames = ComicFrames();
+  var _frames = ComicFrames();
+  Timer? _resizeTimer;
+  void _viewportChanged() {
+    // Drop pending decodes as well as cached originals. A turn in progress
+    // owns clones until its last painted frame.
+    _frames.close();
+    _frames = ComicFrames();
+    _preloadGeneration++;
+    _preloadTimer?.cancel();
+    _resizeTimer?.cancel();
+    _resizeTimer = Timer(const Duration(milliseconds: 90), () {
+      _resizeTimer = null;
+      if (mounted && !_interacting && !_previewing) _preload();
+    });
+  }
+
   String _frameKey(int index, Size size) =>
-      '$index:${_session.firstPage(index)}:${_viewAspects(index)}:$size:${MediaQuery.devicePixelRatioOf(context)}:${Theme.of(context).colorScheme.surface.toARGB32()}:${_session.preferences.toJson()}';
+      '$index:${_session.firstPage(index)}:${_viewAspects(index)}:${size.width}x${size.height}:${MediaQuery.devicePixelRatioOf(context)}:${Theme.of(context).colorScheme.surface.toARGB32()}:${_session.preferences.toJson()}';
   bool get _composable =>
+      _session.preferences.transition == 'curl' &&
       !_split &&
       _session.preferences.mode == ReadingMode.paged &&
       _session.preferences.fit == 'contain' &&
@@ -224,6 +261,8 @@ class _ReaderPageState extends State<ReaderPage>
       _zoom.value.getMaxScaleOnAxis() <= 1.01 &&
       widget.repository.store.setting<String>('imageUpscalingMode') != 'auto';
   void _warmFrames() {
+    if (_resizeTimer != null) return;
+    final frames = _frames;
     final box = _pageBoundary.currentContext?.findRenderObject();
     if (!mounted ||
         !_composable ||
@@ -260,6 +299,7 @@ class _ReaderPageState extends State<ReaderPage>
     unawaited(() async {
       for (final request in candidates) {
         if (!mounted ||
+            !identical(frames, _frames) ||
             _viewIndex != origin ||
             !_composable ||
             request.index >= _viewCount ||
@@ -271,7 +311,7 @@ class _ReaderPageState extends State<ReaderPage>
           return;
         }
         try {
-          await _frames.warm(
+          await frames.warm(
             key: request.key,
             size: size,
             pixelRatio: pixelRatio,
@@ -346,6 +386,25 @@ class _ReaderPageState extends State<ReaderPage>
       ? _leafBounds(size, _viewIndex).single
       : Offset.zero & size;
 
+  Rect _paperBounds(Size size, int index) {
+    if (index < 0 || index >= _viewCount || !_viewArtworkKnown(index)) {
+      return Offset.zero & size;
+    }
+    final leaves = _leafBounds(size, index);
+    return leaves.first.expandToInclude(leaves.last);
+  }
+
+  double _coverExtent(int index) {
+    // Scrollable retains physics across preference changes of the same type.
+    if (_session.preferences.transition != 'cover') return 0;
+    final box = _pageBoundary.currentContext?.findRenderObject();
+    if (box is! RenderBox || !box.hasSize) return 0;
+    return coverTravel(
+      _paperBounds(box.size, index),
+      _paperBounds(box.size, index + 1),
+    );
+  }
+
   Drag? _pageDrag(DragStartDetails details) {
     _stopPageFlight();
     if (!_pages.hasClients) return null;
@@ -362,7 +421,7 @@ class _ReaderPageState extends State<ReaderPage>
     if (p.transition != 'curl' || _curl.currentState == null) {
       final bounds = _interactionBounds(size);
       _swipeOrigin = (_pages.page ?? _viewIndex).round();
-      _swipeExtent = bounds.width;
+      _swipeExtent = p.transition == 'cover' ? size.width : bounds.width;
       return _pages.position.drag(details, () {});
     }
     final origin = _viewIndex;
@@ -973,6 +1032,7 @@ class _ReaderPageState extends State<ReaderPage>
           background: background,
           motion: _session.preferences.motion,
           cover: _session.preferences.transition == 'cover',
+          paperBounds: _paperBounds,
           child: child,
         )
       : ColoredBox(color: background, child: child);
@@ -1183,6 +1243,7 @@ class _ReaderPageState extends State<ReaderPage>
   void dispose() {
     _pageFlight.dispose();
     _chromeTimer?.cancel();
+    _resizeTimer?.cancel();
     _frames.close();
     _documentLease?.close();
     _hintTimer?.cancel();
@@ -1980,6 +2041,7 @@ class _ReaderPageState extends State<ReaderPage>
                           _viewIndex + delta < _viewCount;
                     },
                     captureImage: _capturePageImage,
+                    onViewportChanged: _viewportChanged,
                     geometry: _turnGeometry,
                     motion: settings.motion,
                     child: RepaintBoundary(
@@ -2039,6 +2101,7 @@ class _ReaderPageState extends State<ReaderPage>
                                         isAnimating: () => _pageFlightActive,
                                         swipeOrigin: () => _swipeOrigin,
                                         swipeExtent: () => _swipeExtent,
+                                        coverExtent: _coverExtent,
                                       ),
                                       allowImplicitScrolling: true,
                                       reverse:
@@ -2082,6 +2145,8 @@ class _ReaderPageState extends State<ReaderPage>
                                                   ? _decodeZoom
                                                   : 1,
                                               preferences: settings,
+                                              onLoading: () =>
+                                                  _readyPages.remove(part.page),
                                               onReady: () {
                                                 _readyPages.add(part.page);
                                                 _commitIfReady();
@@ -2130,6 +2195,8 @@ class _ReaderPageState extends State<ReaderPage>
                                                   ? _decodeZoom
                                                   : 1,
                                               preferences: settings,
+                                              onLoading: () =>
+                                                  _readyPages.remove(i),
                                               onReady: () {
                                                 _readyPages.add(i);
                                                 _commitIfReady();
@@ -2467,6 +2534,7 @@ class _PageImage extends StatefulWidget {
     required this.page,
     required this.preferences,
     required this.onReady,
+    this.onLoading,
     this.vertical = false,
     this.half = 0,
     this.halfAspect = 1,
@@ -2498,6 +2566,7 @@ class _PageImage extends StatefulWidget {
   final int page;
   final ReaderPreferences preferences;
   final VoidCallback onReady;
+  final VoidCallback? onLoading;
   final bool vertical, showShadow;
   final int half;
   final double halfAspect, decodeZoom;
@@ -2510,6 +2579,7 @@ class _PageImageState extends State<_PageImage>
     with AutomaticKeepAliveClientMixin {
   late Future<(Uint8List, PageCrop?)> _future;
   Future<(Uint8List, PageCrop?)> _load({bool refresh = false}) async {
+    widget.onLoading?.call();
     final bytes = widget.rasterPages != null
         ? await widget.rasterPages!.page(widget.page, refresh: refresh)
         : refresh
@@ -2627,7 +2697,12 @@ class _PageImageState extends State<_PageImage>
             fit: crop == null ? fit : BoxFit.fill,
             gaplessPlayback: true,
             frameBuilder: (context, child, frame, synchronous) {
-              if ((frame != null || synchronous) && !_reported) {
+              // gaplessPlayback can still show the old, smaller image while
+              // a new cacheWidth is being decoded. Never capture that frame.
+              if (frame == null && !synchronous) {
+                _reported = false;
+                widget.onLoading?.call();
+              } else if (!_reported) {
                 _reported = true;
                 final decoded = child is Semantics ? child.child : child;
                 if (decoded is RawImage && decoded.image != null) {
@@ -2637,7 +2712,7 @@ class _PageImageState extends State<_PageImage>
                   );
                 }
                 WidgetsBinding.instance.addPostFrameCallback((_) {
-                  if (mounted) widget.onReady();
+                  if (mounted && _reported) widget.onReady();
                 });
               }
               return widget.showShadow && widget.preferences.showPageShadow

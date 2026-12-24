@@ -83,16 +83,19 @@ class ReaderPagePhysics extends PageScrollPhysics {
     this.isAnimating,
     this.swipeOrigin,
     this.swipeExtent,
+    this.coverExtent,
   });
   final bool Function()? isAnimating;
   final int? Function()? swipeOrigin;
   final double Function()? swipeExtent;
+  final double Function(int lowerIndex)? coverExtent;
   @override
   ReaderPagePhysics applyTo(ScrollPhysics? ancestor) => ReaderPagePhysics(
     parent: buildParent(ancestor),
     isAnimating: isAnimating,
     swipeOrigin: swipeOrigin,
     swipeExtent: swipeExtent,
+    coverExtent: coverExtent,
   );
 
   ({double first, double last, double stride, int origin})? _swipeBounds(
@@ -120,7 +123,22 @@ class ReaderPagePhysics extends PageScrollPhysics {
     final bounds = _swipeBounds(position);
     if (bounds == null) return movement;
     final current = position.pixels;
-    return current - (current - movement).clamp(bounds.first, bounds.last);
+    final extent = coverExtent;
+    if (extent == null) {
+      return current - (current - movement).clamp(bounds.first, bounds.last);
+    }
+    // PageView advances a viewport per turn. Map the pointer to the actual
+    // cover seam, including a reversal across differently sized neighbours.
+    final origin = bounds.origin * bounds.stride;
+    final from = current - origin;
+    double scale(double dx) {
+      if (dx == 0) return 1;
+      final width = extent(bounds.origin + (dx < 0 ? -1 : 0));
+      return width > 0 ? width / bounds.stride : 1;
+    }
+
+    final to = from * scale(from) - movement;
+    return current - (origin + to / scale(to)).clamp(bounds.first, bounds.last);
   }
 
   @override
@@ -133,8 +151,7 @@ class ReaderPagePhysics extends PageScrollPhysics {
     if (isAnimating?.call() ?? false) return null;
     final bounds = _swipeBounds(position);
     if (bounds != null) {
-      // Measure release intent against the fitted paper. While dragging,
-      // every scroll pixel still corresponds to one pointer pixel.
+      // Slide stays in screen pixels. Cover already uses fitted page units.
       final tolerance = toleranceFor(position);
       final start = position.pixels;
       final bias = velocity.abs() > tolerance.velocity ? velocity.sign / 2 : 0;
@@ -143,6 +160,10 @@ class ReaderPagePhysics extends PageScrollPhysics {
           ? math.min(extent, bounds.stride)
           : bounds.stride;
       final travelled = start - bounds.origin * bounds.stride;
+      if (coverExtent != null && travelled != 0) {
+        final width = coverExtent!(bounds.origin + (travelled < 0 ? -1 : 0));
+        if (width > 0) velocity *= bounds.stride / width;
+      }
       final page = bounds.origin + (travelled / paper + bias).round();
       final target = (page * bounds.stride).clamp(bounds.first, bounds.last);
       if (start == target) return null;

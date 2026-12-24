@@ -61,9 +61,12 @@ with sync_playwright() as pw:
                     if (!layer) return false;
                     const [before, after] = layer.children;
                     const offset = image => new DOMMatrix(getComputedStyle(image).transform).m41;
-                    const displacement = offset(after) - physical * after.getBoundingClientRect().width;
-                    return Math.abs(displacement + physical * distance) < 1 &&
-                      (style === 'cover' || Math.abs(offset(before) + physical * distance) < 1);
+                    const oldOnTop = style === 'slide' && !mouseEffect.reverse;
+                    const oldRate = oldOnTop ? 1 : style === 'slide' ? .1 : 0;
+                    const newRate = oldOnTop ? .1 : 1;
+                    const remaining = after.getBoundingClientRect().width - distance;
+                    return Math.abs(offset(before) + physical * distance * oldRate) < 1 &&
+                      Math.abs(offset(after) - physical * remaining * newRate) < 1;
                 }''', arg=[style, physical, distance])
                 assert desktop.evaluate('mouseEffect.spread'), (style, direction, delta)
                 assert desktop.evaluate('reader.position().start.cfi') == saved

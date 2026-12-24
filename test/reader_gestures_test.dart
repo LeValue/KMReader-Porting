@@ -146,7 +146,23 @@ void main() {
             firstSheetX ??= sheetX;
             firstScrollOffset ??= controller.offset;
             expect(sheetX - firstSheetX, closeTo((rtl ? 40 : -40) * i, .01));
-            expect(controller.offset - firstScrollOffset, closeTo(40 * i, .01));
+            if (effect == 'cover') {
+              // The leading artwork edge starts at the opposite paper edge.
+              final seam = sheetX + (rtl ? 1000 : 600);
+              final travelled = controller.page! - 1;
+              expect(
+                seam,
+                closeTo(
+                  (rtl ? 600 : 1000) + (rtl ? 400 : -400) * travelled,
+                  .1,
+                ),
+              );
+            } else {
+              expect(
+                controller.offset - firstScrollOffset,
+                closeTo(40 * i, .01),
+              );
+            }
           }
         }
         await tester.pump(const Duration(milliseconds: 250));
