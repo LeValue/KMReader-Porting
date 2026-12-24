@@ -103,15 +103,47 @@ void main() {
       await tester.pumpWidget(const SizedBox());
     },
   );
-  test('unequal spread formats retain the same screen spine', () {
+  test('unequal spreads center their combined artwork in the viewport', () {
     for (final aspects in [
       [.5, .75],
       [1.4, .6],
       [.6, 1.4],
     ]) {
       final leaves = comicLeafBounds(const Size(800, 500), aspects);
-      expect(leaves.first.right, 400);
-      expect(leaves.last.left, 400);
+      expect(leaves.first.right, closeTo(leaves.last.left, .001));
+      expect(
+        leaves.first.expandToInclude(leaves.last).center,
+        const Offset(400, 250),
+      );
+      expect(
+        leaves.first.width / leaves.first.height,
+        closeTo(aspects.first, .001),
+      );
+      expect(
+        leaves.last.width / leaves.last.height,
+        closeTo(aspects.last, .001),
+      );
+      expect(leaves.first.left, greaterThanOrEqualTo(-.001));
+      expect(leaves.last.right, lessThanOrEqualTo(800.001));
+    }
+  });
+
+  test('curl uses a shared leaf only when the two faces can meet', () {
+    const viewport = Size(800, 500);
+    final regular = comicLeafBounds(viewport, [.7, .7]);
+    final mixed = comicLeafBounds(viewport, [.7, 1.4]);
+    final single = comicLeafBounds(viewport, [1.4]);
+    for (final direction in [-1, 1]) {
+      final same = comicCurlGeometry(regular, regular, direction);
+      expect(same.sheet, direction > 0 ? regular.last : regular.first);
+      expect(same.back, direction > 0 ? regular.first : regular.last);
+      expect(same.stationary, same.back);
+      for (final destination in [regular, single]) {
+        final different = comicCurlGeometry(mixed, destination, direction);
+        expect(different.sheet, mixed.first.expandToInclude(mixed.last));
+        expect(different.back, isNull);
+        expect(different.stationary, isNull);
+      }
     }
   });
   Future<ui.Image> raster(Color color) async {

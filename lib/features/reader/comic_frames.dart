@@ -48,6 +48,8 @@ class ComicFrames {
     required bool rtl,
     required Color background,
     required Future<Uint8List> Function(int) load,
+    List<double>? aspects,
+    bool showSpine = false,
   }) {
     if (_closed || _frames.containsKey(key)) return Future.value();
     return _pending
@@ -56,7 +58,6 @@ class ComicFrames {
           final recorder = ui.PictureRecorder();
           final canvas = Canvas(recorder)..scale(ratio);
           canvas.drawRect(Offset.zero & size, Paint()..color = background);
-          final leaves = <Rect>[];
           final decoded = <ui.Image>[];
           try {
             for (var physical = 0; physical < count; physical++) {
@@ -79,28 +80,17 @@ class ComicFrames {
               }
               decoded.add(image);
             }
-            final aspects = <double>[];
-            var decodedIndex = 0;
-            for (var physical = 0; physical < count; physical++) {
-              final page = first + (rtl ? count - 1 - physical : physical);
-              if (page > pageCount) {
-                aspects.add(
-                  decoded.isNotEmpty
-                      ? decoded.first.width / decoded.first.height
-                      : 1,
-                );
-              } else {
-                final image = decoded[decodedIndex++];
-                aspects.add(image.width / image.height);
-              }
-            }
-            leaves.clear();
-            leaves.addAll(comicLeafBounds(size, aspects));
-            decodedIndex = 0;
-            for (var physical = 0; physical < count; physical++) {
-              final page = first + (rtl ? count - 1 - physical : physical);
-              if (page > pageCount) continue;
-              final image = decoded[decodedIndex++];
+            final fitted = aspects?.take(decoded.length).toList();
+            final leaves = comicLeafBounds(
+              size,
+              fitted == null
+                  ? [for (final image in decoded) image.width / image.height]
+                  : rtl
+                  ? fitted.reversed.toList()
+                  : fitted,
+            );
+            for (var physical = 0; physical < decoded.length; physical++) {
+              final image = decoded[physical];
               canvas.drawImageRect(
                 image,
                 Rect.fromLTWH(
@@ -112,6 +102,9 @@ class ComicFrames {
                 leaves[physical],
                 Paint()..filterQuality = FilterQuality.medium,
               );
+            }
+            if (showSpine && leaves.length == 2) {
+              paintComicSpine(canvas, leaves.first, leaves.last);
             }
             final picture = recorder.endRecording();
             late ui.Image image;

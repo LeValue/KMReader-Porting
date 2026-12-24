@@ -4,8 +4,120 @@ import 'package:flutter/material.dart';
 import 'package:flutter/rendering.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:kmreader/features/reader/comic_frames.dart';
+import 'package:kmreader/features/reader/comic_spread.dart';
+import 'package:kmreader/features/reader/page_transition.dart';
 
 void main() {
+  testWidgets(
+    'prepared mixed spread preserves its painted gutter through curl',
+    (tester) async {
+      const size = Size(400, 280);
+      const aspects = [.6, 1.3];
+      const background = Color(0xff303030);
+      final bounds = comicLeafBounds(size, aspects);
+      final gutter = bounds.first.right.round();
+      final key = GlobalKey();
+      final frames = ComicFrames();
+      addTearDown(frames.close);
+
+      await tester.pumpWidget(
+        MaterialApp(
+          home: Center(
+            child: RepaintBoundary(
+              key: key,
+              child: const SizedBox(
+                width: 400,
+                height: 280,
+                child: ColoredBox(
+                  color: background,
+                  child: ComicSpread(
+                    aspects: aspects,
+                    showSpine: true,
+                    children: [
+                      ColoredBox(color: Colors.white),
+                      ColoredBox(color: Colors.white),
+                    ],
+                  ),
+                ),
+              ),
+            ),
+          ),
+        ),
+      );
+
+      await tester.runAsync(() async {
+        final recorder = ui.PictureRecorder();
+        Canvas(recorder).drawColor(Colors.white, BlendMode.src);
+        final picture = recorder.endRecording();
+        final bitmap = await picture.toImage(80, 120);
+        final png = (await bitmap.toByteData(format: ui.ImageByteFormat.png))!;
+        bitmap.dispose();
+        picture.dispose();
+        for (final (name, ratios) in [
+          ('outgoing', aspects),
+          ('incoming', [.6, .6]),
+        ]) {
+          await frames.warm(
+            key: name,
+            size: size,
+            pixelRatio: 1,
+            first: 1,
+            count: 2,
+            pageCount: 2,
+            rtl: false,
+            background: background,
+            aspects: ratios,
+            showSpine: true,
+            load: (_) async => png.buffer.asUint8List(),
+          );
+        }
+      });
+      final outgoing = frames.borrow('outgoing')!,
+          incoming = frames.borrow('incoming')!;
+      addTearDown(outgoing.image.dispose);
+      addTearDown(incoming.image.dispose);
+
+      Future<int> sample(ui.Image image, int x) async {
+        final data = (await tester.runAsync(() => image.toByteData()))!;
+        return data.getUint8((140 * image.width + x) * 4);
+      }
+
+      final boundary =
+          key.currentContext!.findRenderObject()! as RenderRepaintBoundary;
+      final live = (await tester.runAsync(() => boundary.toImage()))!;
+      addTearDown(live.dispose);
+      final crease = await sample(live, gutter);
+      expect(crease, lessThan(235));
+      expect(await sample(live, gutter - 28), 255);
+      expect(await sample(outgoing.image, gutter), crease);
+
+      for (final direction in [-1, 1]) {
+        final geometry = comicCurlGeometry(
+          outgoing.leaves,
+          incoming.leaves,
+          direction,
+        );
+        final recorder = ui.PictureRecorder();
+        PageTurnPainter(
+          outgoing.image,
+          incoming.image,
+          .12,
+          'curl',
+          direction,
+          sheetBounds: geometry.sheet,
+          backBounds: geometry.back,
+          stationaryBounds: geometry.stationary,
+        ).paint(Canvas(recorder), size);
+        final picture = recorder.endRecording();
+        final curl = (await tester.runAsync(() => picture.toImage(400, 280)))!;
+        // The texture sampler can interpolate a neighbouring pixel at 1x.
+        expect(await sample(curl, gutter), closeTo(crease, 8));
+        curl.dispose();
+        picture.dispose();
+      }
+    },
+  );
+
   for (final size in [
     const Size(600, 900),
     const Size(360, 720),

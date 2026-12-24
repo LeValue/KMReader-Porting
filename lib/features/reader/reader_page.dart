@@ -151,46 +151,46 @@ class _ReaderPageState extends State<ReaderPage>
     );
   }
 
-  Rect _sheetBounds(Size size, int direction, [int? view]) {
-    final index = view ?? _viewIndex;
+  List<double> _viewAspects(int index) {
+    if (_split) return [_parts[index].aspect];
+    final first = _session.firstPage(index);
+    return [
+          for (var i = 0; i < _session.visiblePages(index); i++)
+            _aspects[first + i] ?? _aspects[first] ?? 1,
+        ]
+        .map(
+          (aspect) => _session.preferences.rotation.isOdd ? 1 / aspect : aspect,
+        )
+        .toList();
+  }
+
+  List<Rect> _leafBounds(Size size, int index) {
     final p = _session.preferences;
-    final first = _split ? _parts[index].page : _session.firstPage(index);
-    final count = _split ? 1 : _session.visiblePages(index);
-    final cellWidth = size.width / count;
-    final physical = count == 1
-        ? 0
-        : direction > 0
-        ? count - 1
-        : 0;
-    final cell = Rect.fromLTWH(physical * cellWidth, 0, cellWidth, size.height);
-    if (p.fit != 'contain' ||
-        p.borderCrop != 'disabled' ||
-        _zoom.value.getMaxScaleOnAxis() > 1.01) {
-      return cell;
-    }
-    final aspects = [
-      for (var i = 0; i < count; i++)
-        _split
-            ? _parts[index].aspect
-            : _aspects[first + i] ?? _aspects[first] ?? 1.0,
-    ];
-    if (p.rotation.isOdd && !_split) {
-      for (var i = 0; i < aspects.length; i++) {
-        aspects[i] = 1 / aspects[i];
-      }
-    }
-    final bounds = comicLeafBounds(
+    final aspects = _viewAspects(index);
+    return comicLeafBounds(
       size,
       p.direction == ReadingDirection.rtl ? aspects.reversed.toList() : aspects,
+      fit: _zoom.value.getMaxScaleOnAxis() > 1.01 ? 'cover' : p.fit,
     );
-    return bounds[physical];
+  }
+
+  bool _viewArtworkKnown(int index) {
+    if (_split) return true;
+    final first = _session.firstPage(index);
+    final count = _session.visiblePages(index);
+    return Iterable<int>.generate(
+      count,
+      (i) => first + i,
+    ).every(_aspects.containsKey);
   }
 
   void _reportAspect(int page, double aspect) {
     if (_aspects[page] == aspect) return;
     _aspects[page] = aspect;
     WidgetsBinding.instance.addPostFrameCallback((_) {
-      if (mounted) setState(() {});
+      if (!mounted) return;
+      setState(() {});
+      if (!_previewing && !_interacting) _warmFrames();
     });
   }
 
@@ -213,7 +213,7 @@ class _ReaderPageState extends State<ReaderPage>
 
   final _frames = ComicFrames();
   String _frameKey(int index, Size size) =>
-      '$index:$size:${MediaQuery.devicePixelRatioOf(context)}:${Theme.of(context).colorScheme.surface.toARGB32()}:${_session.preferences.toJson()}';
+      '$index:${_session.firstPage(index)}:${_viewAspects(index)}:$size:${MediaQuery.devicePixelRatioOf(context)}:${Theme.of(context).colorScheme.surface.toARGB32()}:${_session.preferences.toJson()}';
   bool get _composable =>
       !_split &&
       _session.preferences.mode == ReadingMode.paged &&
@@ -245,6 +245,7 @@ class _ReaderPageState extends State<ReaderPage>
     final origin = _viewIndex;
     final candidates = [_viewIndex, _viewIndex + 1, _viewIndex - 1]
         .where((index) => index >= 0 && index < _viewCount)
+        .where(_viewArtworkKnown)
         .take(ComicFrames.capacity(size, pixelRatio))
         .map(
           (index) => (
@@ -252,6 +253,7 @@ class _ReaderPageState extends State<ReaderPage>
             key: _frameKey(index, size),
             first: _session.firstPage(index),
             count: _session.visiblePages(index),
+            aspects: _viewAspects(index),
           ),
         )
         .toList();
@@ -260,6 +262,7 @@ class _ReaderPageState extends State<ReaderPage>
         if (!mounted ||
             _viewIndex != origin ||
             !_composable ||
+            request.index >= _viewCount ||
             request.key != _frameKey(request.index, size)) {
           return;
         }
@@ -277,6 +280,8 @@ class _ReaderPageState extends State<ReaderPage>
             pageCount: widget.book.pages,
             rtl: p.direction == ReadingDirection.rtl,
             background: background,
+            aspects: request.aspects,
+            showSpine: p.showPageShadow,
             load: (page) => _pageBytes(page, speculative: true),
           );
         } catch (_) {
@@ -301,20 +306,36 @@ class _ReaderPageState extends State<ReaderPage>
       after?.image.dispose();
       return null;
     }
-    final sourceLeaf = physical > 0 ? before.leaves.last : before.leaves.first;
-    final backLeaf = before.leaves.length == 2 && after.leaves.length == 2
-        ? physical > 0
-              ? after.leaves.first
-              : after.leaves.last
-        : null;
+    final geometry = comicCurlGeometry(before.leaves, after.leaves, physical);
     return PreparedPageTurn(
       before.image,
       after.image,
-      sourceLeaf,
-      backLeaf,
-      stationaryBounds: before.leaves.length == 2
-          ? (physical > 0 ? before.leaves.first : before.leaves.last)
-          : null,
+      geometry.sheet,
+      geometry.back,
+      stationaryBounds: geometry.stationary,
+    );
+  }
+
+  ({Rect sheet, Rect? back, Rect? stationary}) _turnGeometry(
+    Size size,
+    int physical,
+  ) {
+    if (_zoom.value.getMaxScaleOnAxis() > 1.01) {
+      return (sheet: Offset.zero & size, back: null, stationary: null);
+    }
+    final preferences = _session.preferences;
+    final delta = preferences.direction == ReadingDirection.rtl
+        ? -physical
+        : physical;
+    final target = _viewIndex + delta;
+    return comicCurlGeometry(
+      _leafBounds(size, _viewIndex),
+      target >= 0 &&
+              target < _viewCount &&
+              (preferences.fit == 'cover' || _viewArtworkKnown(target))
+          ? _leafBounds(size, target)
+          : const [],
+      physical,
     );
   }
 
@@ -322,7 +343,7 @@ class _ReaderPageState extends State<ReaderPage>
   Rect _interactionBounds(Size size) =>
       _session.preferences.mode == ReadingMode.paged &&
           (_split || _session.visiblePages(_viewIndex) == 1)
-      ? _sheetBounds(size, 1)
+      ? _leafBounds(size, _viewIndex).single
       : Offset.zero & size;
 
   Drag? _pageDrag(DragStartDetails details) {
@@ -341,25 +362,20 @@ class _ReaderPageState extends State<ReaderPage>
     if (p.transition != 'curl' || _curl.currentState == null) {
       final bounds = _interactionBounds(size);
       _swipeOrigin = (_pages.page ?? _viewIndex).round();
-      return PageRelativeDrag(
-        _pages.position.drag(details, () {}),
-        bounds.width > 0 ? size.width / bounds.width : 1,
-      );
+      _swipeExtent = bounds.width;
+      return _pages.position.drag(details, () {});
     }
     final origin = _viewIndex;
+    final leaves = _leafBounds(size, origin);
+    final spine = leaves.length == 2 ? leaves.first.right : size.width / 2;
+    final physical =
+        boundary == null ||
+            boundary.globalToLocal(details.globalPosition).dx >= spine
+        ? 1
+        : -1;
     return _curl.currentState!.drag(
       reverse: reverse,
-      width: boundary == null
-          ? MediaQuery.sizeOf(context).width
-          : _sheetBounds(
-              boundary.size,
-              boundary.globalToLocal(details.globalPosition).dx >=
-                      (_session.visiblePages(_viewIndex) == 2
-                          ? _sheetBounds(boundary.size, 1).left
-                          : boundary.size.width / 2)
-                  ? 1
-                  : -1,
-            ).width,
+      width: _turnGeometry(size, physical).sheet.width,
       preview: (delta) async {
         final target = (origin + delta).clamp(0, _viewCount - 1);
         if (target == origin || !mounted) return false;
@@ -585,6 +601,7 @@ class _ReaderPageState extends State<ReaderPage>
   final _zoom = TransformationController();
   int _gesturePage = 0;
   int? _swipeOrigin;
+  double _swipeExtent = 0;
   double _decodeZoom = 1;
   bool _scrolling = false, _interacting = false;
   Timer? _settleTimer;
@@ -1952,7 +1969,8 @@ class _ReaderPageState extends State<ReaderPage>
                   extendIntoCutout: settings.extendIntoCutout,
                   child: ReaderPageTransition(
                     key: _curl,
-                    fadeSinglePageCurl: true,
+                    fadeSinglePageCurl:
+                        _split || _session.visiblePages(_viewIndex) == 1,
                     prepare: _preparedTurn,
                     canTurn: (physical) {
                       final delta = settings.direction == ReadingDirection.rtl
@@ -1962,25 +1980,7 @@ class _ReaderPageState extends State<ReaderPage>
                           _viewIndex + delta < _viewCount;
                     },
                     captureImage: _capturePageImage,
-                    sheetBounds: _sheetBounds,
-                    stationaryBounds: (size, physical) =>
-                        !_split && _session.visiblePages(_viewIndex) == 2
-                        ? _sheetBounds(size, -physical)
-                        : null,
-                    backBounds: (size, physical) {
-                      final delta = settings.direction == ReadingDirection.rtl
-                          ? -physical
-                          : physical;
-                      final target = _viewIndex + delta;
-                      if (_split ||
-                          target < 0 ||
-                          target >= _viewCount ||
-                          _session.visiblePages(_viewIndex) != 2 ||
-                          _session.visiblePages(target) != 2) {
-                        return null;
-                      }
-                      return _sheetBounds(size, -physical, target);
-                    },
+                    geometry: _turnGeometry,
                     motion: settings.motion,
                     child: RepaintBoundary(
                       key: _pageBoundary,
@@ -2038,6 +2038,7 @@ class _ReaderPageState extends State<ReaderPage>
                                             const NeverScrollableScrollPhysics(),
                                         isAnimating: () => _pageFlightActive,
                                         swipeOrigin: () => _swipeOrigin,
+                                        swipeExtent: () => _swipeExtent,
                                       ),
                                       allowImplicitScrolling: true,
                                       reverse:
@@ -2063,6 +2064,10 @@ class _ReaderPageState extends State<ReaderPage>
                                           return _motion(
                                             index,
                                             _PageImage(
+                                              key: ValueKey((
+                                                part.page,
+                                                part.half,
+                                              )),
                                               onTapKind: (kind) =>
                                                   _inputKind = kind,
                                               rasterPages: widget.rasterPages,
@@ -2086,60 +2091,50 @@ class _ReaderPageState extends State<ReaderPage>
                                           );
                                         }
                                         final page = _session.firstPage(index);
+                                        final count = _session.visiblePages(
+                                          index,
+                                        );
                                         final children = [
                                           for (
                                             var i = page;
-                                            i <
-                                                page +
-                                                    _session.visiblePages(
-                                                      index,
-                                                    );
+                                            i < page + count;
                                             i++
                                           )
-                                            i > widget.book.pages
-                                                ? const SizedBox.expand()
-                                                : _PageImage(
-                                                    onTapKind: (kind) =>
-                                                        _inputKind = kind,
-                                                    rasterPages:
-                                                        widget.rasterPages,
-                                                    repository:
-                                                        widget.repository,
-                                                    book: widget.book,
-                                                    page: i,
-                                                    onAspect: (aspect) =>
-                                                        _reportAspect(
-                                                          i,
-                                                          aspect,
-                                                        ),
-                                                    pageAspect:
-                                                        _aspects[i] ?? 1,
-                                                    initialPan: _panFraction(i),
-                                                    onPanSettled: (fraction) =>
-                                                        _savePan(i, fraction),
-                                                    active: index == _viewIndex,
-                                                    startPageScroll:
-                                                        (details) =>
-                                                            _pages.hasClients
-                                                            ? _pages.position
-                                                                  .drag(
-                                                                    details,
-                                                                    () {},
-                                                                  )
-                                                            : null,
-                                                    onWideTap: _tap,
-                                                    onControls:
-                                                        _toggleControlsFromTap,
-                                                    decodeZoom:
-                                                        index == _viewIndex
-                                                        ? _decodeZoom
-                                                        : 1,
-                                                    preferences: settings,
-                                                    onReady: () {
-                                                      _readyPages.add(i);
-                                                      _commitIfReady();
-                                                    },
-                                                  ),
+                                            _PageImage(
+                                              key: ValueKey(i),
+                                              showShadow: count == 1,
+                                              onTapKind: (kind) =>
+                                                  _inputKind = kind,
+                                              rasterPages: widget.rasterPages,
+                                              repository: widget.repository,
+                                              book: widget.book,
+                                              page: i,
+                                              onAspect: (aspect) =>
+                                                  _reportAspect(i, aspect),
+                                              pageAspect: _aspects[i] ?? 1,
+                                              initialPan: _panFraction(i),
+                                              onPanSettled: (fraction) =>
+                                                  _savePan(i, fraction),
+                                              active: index == _viewIndex,
+                                              startPageScroll: (details) =>
+                                                  _pages.hasClients
+                                                  ? _pages.position.drag(
+                                                      details,
+                                                      () {},
+                                                    )
+                                                  : null,
+                                              onWideTap: _tap,
+                                              onControls:
+                                                  _toggleControlsFromTap,
+                                              decodeZoom: index == _viewIndex
+                                                  ? _decodeZoom
+                                                  : 1,
+                                              preferences: settings,
+                                              onReady: () {
+                                                _readyPages.add(i);
+                                                _commitIfReady();
+                                              },
+                                            ),
                                         ];
                                         return _motion(
                                           index,
@@ -2150,23 +2145,9 @@ class _ReaderPageState extends State<ReaderPage>
                                                       settings.direction ==
                                                       ReadingDirection.rtl,
                                                   fit: settings.fit,
-                                                  aspects: [
-                                                    for (
-                                                      var i = page;
-                                                      i <
-                                                          page +
-                                                              children.length;
-                                                      i++
-                                                    )
-                                                      settings.rotation.isOdd
-                                                          ? 1 /
-                                                                (_aspects[i] ??
-                                                                    _aspects[page] ??
-                                                                    1)
-                                                          : (_aspects[i] ??
-                                                                _aspects[page] ??
-                                                                1),
-                                                  ],
+                                                  showSpine:
+                                                      settings.showPageShadow,
+                                                  aspects: _viewAspects(index),
                                                   children: children,
                                                 ),
                                           background,
@@ -2501,6 +2482,7 @@ class _PageImage extends StatefulWidget {
     this.onTapKind,
     this.rasterPages,
     this.onAspect,
+    this.showShadow = true,
   });
   final ValueChanged<double>? onAspect;
   final RasterPages? rasterPages;
@@ -2516,7 +2498,7 @@ class _PageImage extends StatefulWidget {
   final int page;
   final ReaderPreferences preferences;
   final VoidCallback onReady;
-  final bool vertical;
+  final bool vertical, showShadow;
   final int half;
   final double halfAspect, decodeZoom;
   final ValueChanged<bool>? onActivityChanged;
@@ -2658,7 +2640,7 @@ class _PageImageState extends State<_PageImage>
                   if (mounted) widget.onReady();
                 });
               }
-              return widget.preferences.showPageShadow
+              return widget.showShadow && widget.preferences.showPageShadow
                   ? DecoratedBox(
                       decoration: BoxDecoration(
                         boxShadow: [

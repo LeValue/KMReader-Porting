@@ -286,6 +286,8 @@ void main() {
           onCommit: commits.add,
         );
         expect(session.itemIndex, 0);
+        expect(session.visiblePages(0), 2);
+        expect(session.visiblePages(session.itemCount - 1), 1);
         session.rendered(1);
         expect(commits, isEmpty);
         session.go(3);

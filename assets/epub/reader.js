@@ -288,7 +288,7 @@ class KMReaderSheetEffect {
   constructor(style,sign,preferences,y=.5,reverse=false,spread=false,capture=null){
     Object.assign(this,{style,sign,preferences,y,reverse,spread,capture});
     this.width=innerWidth;this.height=innerHeight;this.progress=0;this.slope=0;this.ready=false;this.livePage=-1;this.id=`km-sheet-${++KMReaderSheetEffect.serial}`;
-    this.dragWidth=this.width/(spread?2:1);
+    this.dragWidth=style==='curl'&&spread?this.width/2:this.width;
     this.cancelled=new Promise(resolve=>this.cancelWait=resolve);
   }
   async wait(work){
@@ -312,7 +312,7 @@ class KMReaderSheetEffect {
       catch(_){const cancelled=this.stopped;this.stop();if(!cancelled)await move();return false;}
     }
     if(this.stopped)return false;
-    if(this.style==='slide'&&preview){
+    if(this.style!=='curl'&&preview){
       try{
         const [before,after]=await this.wait(Promise.all([preview.before,preview.after]));
         if(this.stopped||!after)return false;
@@ -370,16 +370,16 @@ class KMReaderSheetEffect {
       this.frames.textContent='::view-transition-old(km-reader-page){}::view-transition-new(km-reader-page){}';
       this.styles=[...this.frames.sheet.cssRules].map(rule=>rule.style);
     }
-    for(let i=0;i<2;i++)Object.assign(this.styles[i],this.previewLayer?{...frames[i],filter:'none'}:frames[i]);
+    for(let i=0;i<2;i++)Object.assign(this.styles[i],this.previewLayer&&this.style==='slide'?{...frames[i],filter:'none'}:frames[i]);
   }
   sheetFrames(p){
     const upperOld=this.style==='slide'?!this.reverse:false;
-    const travel=this.style==='cover'?this.sign*(1-p)*100:upperOld?-this.sign*p*100:this.sign*(1-p)*100;
-    const parallax=this.style==='cover'?0:upperOld?this.sign*(1-p)*10:-this.sign*p*10;
     const wave=Math.sin(Math.PI*p),edge=this.style==='cover'?-this.sign:upperOld?this.sign:-this.sign;
     return [0,1].map(i=>{
       const upper=(i===0)===upperOld;
-      return {transform:`translate3d(${(i===0?upperOld:!upperOld)?travel:parallax}%,0,0)`,zIndex:upper?'2':'1',
+      const progress=i===0?(this.style==='cover'?0:-p):1-p;
+      const offset=this.sign*progress*this.width;
+      return {transform:`translate3d(${offset}px,0,0)`,zIndex:upper?'2':'1',
         filter:upper?`drop-shadow(${edge*10}px 0 24px rgba(0,0,0,${.20*wave}))`:`brightness(${1-.10*wave})`};
     });
   }
@@ -390,11 +390,11 @@ class KMReaderSheetEffect {
   }
   set progress(value){this._progress=value;}
 
-  track(value,point){
+  track(value,point,direct=false){
     if(this.stopped)return;
     this.pendingPoint=[value,point];
-    // Input may arrive during texture/compositor preparation. It must not draw
-    // an uninitialized surface, nor jump straight to a distant finger on ready.
+    // Queue input arriving during texture preparation. Direct mouse tracking
+    // presents the latest position as soon as the preview can be drawn.
     if(!this.ready||this.tracking)return;
     const frame=now=>{
       this.tracking=0;
@@ -403,7 +403,7 @@ class KMReaderSheetEffect {
       if(this.entryFrom==null){
         this.entryFrom=this.progress;this.entryStart=now;
         const distance=Math.abs(target-this.entryFrom);
-        this.entryDuration=distance*this.dragWidth>24?Math.min(90,40+distance*125):0;
+        this.entryDuration=!direct&&distance*this.dragWidth>24?Math.min(90,40+distance*125):0;
       }
       const t=this.entryDuration?Math.min(1,(now-this.entryStart)/this.entryDuration):1;
       const eased=t*t*(3-2*t);
@@ -1230,7 +1230,7 @@ class KMReaderPageSnapshot {
       }
       const edge = p.x < innerWidth * .18 || p.x > innerWidth * .82;
       contact = event.target.closest?.('a[href]') || (event.pointerType === 'mouse' && (!edge || textHit))
-        ? null : {id:event.pointerId,x:p.x,y:p.y,time:Date.now()};
+        ? null : {id:event.pointerId,x:p.x,y:p.y,time:Date.now(),mouse:event.pointerType==='mouse'};
       if (contact && event.pointerType === 'mouse' && edge && preferences.flow === 'paged') {
         event.preventDefault();
         try { doc.documentElement.setPointerCapture(event.pointerId); } catch (_) {}
@@ -2076,9 +2076,11 @@ class KMReaderPageSnapshot {
     // Never dispose or replace its textures while that effect owns them.
     if(gesture||sheetEffect||KMReaderCurlSurface.shared?.effect)return;
     const gpu=curlConfigured();
-    const slideConfigured=()=>preferences?.flow==='paged'&&preferences.transition==='slide'&&motionAllowed('slide')&&KMReaderSheetEffect.supported('slide');
-    if(!gpu&&!slideConfigured()){releaseCurl();return;}
-    const eligible=()=>!disposed&&!document.hidden&&!inputSuspended&&!readerPanelOpen&&rendition?.manager?.settings.axis==='horizontal'&&(gpu?curlConfigured():slideConfigured());
+    const previewConfigured=()=>preferences?.flow==='paged'&&
+      (preferences.transition==='slide'||preferences.transition==='cover'&&preferences.followGesture!==false)&&
+      motionAllowed(preferences.transition)&&KMReaderSheetEffect.supported(preferences.transition);
+    if(!gpu&&!previewConfigured()){releaseCurl();return;}
+    const eligible=()=>!disposed&&!document.hidden&&!inputSuspended&&!readerPanelOpen&&rendition?.manager?.settings.axis==='horizontal'&&(gpu?curlConfigured():previewConfigured());
     if(!eligible())return;
     const revision=captureWarmRevision,publication=captureRevision;
     const valid=()=>revision===captureWarmRevision&&publication===captureRevision&&eligible()&&!gesture&&!sheetEffect;
@@ -2142,19 +2144,22 @@ class KMReaderPageSnapshot {
     const finished = new Promise(done => resolve = done);
     const state = gesture = {progress:0,effect:null,ended:false,invalidated:false,width:innerWidth,height:innerHeight,
       finish: commit => { if (!state.ended) { state.ended = true; resolve(commit && innerWidth === state.width && innerHeight === state.height); } }};
-    let lastX = point.x, lastTime = performance.now(), velocity = 0;
+    const style=preferences.transition,spread=rendition.manager?.layout?.divisor===2;
+    const leaf=state.width/(spread?2:1),travel=style==='curl'?leaf:state.width;
+    const track=()=>state.effect?.track(state.progress,state.point,contact.mouse&&style!=='curl');
+    let lastX = point.x, lastTime = performance.now(), velocity = 0, distance = 0;
     const update = p => {
       const now = performance.now(), elapsed = Math.max(1, now - lastTime);
       if (Math.abs(p.x - lastX) > .1) velocity = -(p.x - lastX) * physical / elapsed;
       else if (elapsed > 90) velocity = 0;
       lastX = p.x; lastTime = now;
-      const leaf=innerWidth/(rendition.manager?.layout?.divisor===2?2:1);
-      state.progress = Math.max(0, Math.min(1, (contact.x - p.x) * physical / leaf));
-      state.point=p;state.effect?.track(state.progress,p);
+      distance = (contact.x - p.x) * physical;
+      state.progress = Math.max(0, Math.min(1, distance / travel));
+      state.point=p;track();
     };
     state.update = update;
     state.pointer = pointer;
-    state.release = () => state.finish(state.progress > .28 || state.progress > .06 && velocity > .45);
+    state.release = () => state.finish(distance > leaf*.28 || distance > leaf*.06 && velocity > .45);
     update(point);
     shield.addEventListener('pointermove', event => {
       if (!event.isPrimary || event.pointerId !== pointer) { state.finish(false); return; }
@@ -2163,7 +2168,7 @@ class KMReaderPageSnapshot {
     shield.addEventListener('pointerup', event => {
       if (event.pointerId !== pointer) return;
       event.preventDefault(); update({x:event.clientX,y:event.clientY});
-      state.finish(state.progress > .28 || state.progress > .06 && velocity > .45);
+      state.release();
     });
     shield.addEventListener('pointercancel', () => state.finish(false));
 
@@ -2181,29 +2186,24 @@ class KMReaderPageSnapshot {
       interactiveNavigation = true;
       let moved=false;
       try {
-        const preview=['curl','slide'].includes(preferences.transition)?await timeout(Promise.race([
+        const preview=await timeout(Promise.race([
           preparePreview(delta).catch(()=>null),finished.then(()=>null)
-        ]),2500):null;
-        // Curl and slide gestures preview without replacing the input iframe.
-        // The live document and CFI
+        ]),2500);
+        // Gesture previews keep the input iframe attached. The live document and CFI
         // remain on the original page until the user commits, including chapter
         // boundaries prepared in a temporary view without replacing input.
         if(preview&&!state.invalidated){
-          state.effect=sheetEffect=new KMReaderSheetEffect(preferences.transition,physical,preferences,contact.y/innerHeight,delta<0,
-            rendition.manager?.layout?.divisor===2,captureSheet);
+          state.effect=sheetEffect=new KMReaderSheetEffect(style,physical,preferences,contact.y/innerHeight,delta<0,spread,captureSheet);
           if(!await state.effect.start(()=>Promise.resolve(),preview)){
             if(sheetEffect===state.effect)sheetEffect=undefined;
             state.effect=null;
           }
-          state.effect?.track(state.progress,state.point);
-        }else if(!['curl','slide'].includes(preferences.transition)&&!state.invalidated){
-          state.effect=await transitionMove(delta,preferences.transition,contact.y/innerHeight);
-          moved=true;state.effect?.track(state.progress,state.point);
+          track();
         }
         let commit = await finished;
         commit=commit&&!state.invalidated;
         if(commit&&!state.effect){
-          state.effect=await transitionMove(delta,preferences.transition,contact.y/innerHeight);
+          state.effect=await transitionMove(delta,style,contact.y/innerHeight);
           moved=true;
           state.progress=0;
         }

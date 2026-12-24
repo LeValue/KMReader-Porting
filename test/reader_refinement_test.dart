@@ -71,6 +71,10 @@ void main() {
         expect(rtl ? b.right : a.right, rtl ? a.left : b.left);
         expect(a.height, b.height);
         expect(a.top, b.top);
+        expect(
+          a.expandToInclude(b).center,
+          tester.getCenter(find.byType(ComicSpread)),
+        );
         expect(a.width / a.height, .5);
         expect(b.width / b.height, .75);
       },

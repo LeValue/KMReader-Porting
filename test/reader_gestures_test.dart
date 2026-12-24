@@ -7,6 +7,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:kmreader/core/api.dart';
 import 'package:kmreader/core/models.dart';
 import 'package:kmreader/core/store.dart';
+import 'package:kmreader/features/reader/cover_page.dart';
 import 'package:kmreader/features/reader/reader_page.dart';
 import 'package:kmreader/features/reader/reader_display.dart';
 import 'package:sqlite3/sqlite3.dart' show sqlite3;
@@ -126,9 +127,27 @@ void main() {
           forwardEdge,
           kind: PointerDeviceKind.mouse,
         );
+        final pageView = tester.widget<PageView>(find.byType(PageView));
+        final controller = pageView.controller!;
+        final movingSheet = find.byWidgetPredicate(
+          (widget) =>
+              widget is CoverPage &&
+              widget.index == (effect == 'cover' ? 2 : 1),
+        );
+        final paintedSheet = find
+            .descendant(of: movingSheet, matching: find.byType(ColoredBox))
+            .first;
+        double? firstSheetX, firstScrollOffset;
         for (var i = 0; i < 7; i++) {
           await drag.moveBy(Offset(rtl ? 40 : -40, 0));
           await tester.pump(const Duration(milliseconds: 100));
+          if (effect == 'slide' || effect == 'cover') {
+            final sheetX = tester.getTopLeft(paintedSheet).dx;
+            firstSheetX ??= sheetX;
+            firstScrollOffset ??= controller.offset;
+            expect(sheetX - firstSheetX, closeTo((rtl ? 40 : -40) * i, .01));
+            expect(controller.offset - firstScrollOffset, closeTo(40 * i, .01));
+          }
         }
         await tester.pump(const Duration(milliseconds: 250));
         await drag.up();
@@ -139,9 +158,6 @@ void main() {
           reason: 'A slow drag across most of the paper must turn without traversing black margins',
         );
         if (effect == 'slide' || effect == 'cover') {
-          final controller = tester
-              .widget<PageView>(find.byType(PageView))
-              .controller!;
           for (final direction in [1, -1]) {
             final origin = controller.page!.round();
             final physical = rtl ? -direction : direction;

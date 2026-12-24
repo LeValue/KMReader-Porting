@@ -317,7 +317,7 @@ void main() {
         final presentation = tester.widget<ReaderPageTransition>(
           find.byType(ReaderPageTransition),
         );
-        final bounds = presentation.sheetBounds!(const Size(390, 800), 1);
+        final bounds = presentation.geometry!(const Size(390, 800), 1).sheet;
         expect(bounds.width, 390);
         expect(bounds.height, 585);
         expect(bounds.top, 107.5);
@@ -361,14 +361,15 @@ void main() {
           final spread = tester.widget<ReaderPageTransition>(
             find.byType(ReaderPageTransition),
           );
-          expect(
-            spread.sheetBounds!(const Size(800, 600), 1),
-            const Rect.fromLTWH(400, 0, 400, 600),
-          );
-          expect(
-            spread.sheetBounds!(const Size(800, 600), -1),
-            const Rect.fromLTWH(0, 0, 400, 600),
-          );
+          const viewport = Size(800, 600);
+          final forward = spread.geometry!(viewport, 1);
+          if (preferences.fit == 'cover') {
+            expect(forward.sheet, const Rect.fromLTWH(400, 0, 400, 600));
+            expect(forward.back, const Rect.fromLTWH(0, 0, 400, 600));
+          }
+          final backward = spread.geometry!(viewport, -1);
+          expect(backward.sheet.center, const Offset(400, 300));
+          expect(backward.back, isNull);
         }
         store.setSetting('offlineFirstReading', true);
         await tester.pumpWidget(

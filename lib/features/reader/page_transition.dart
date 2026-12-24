@@ -37,9 +37,7 @@ class ReaderPageTransition extends StatefulWidget {
     this.canTurn,
     this.capture,
     this.captureImage,
-    this.sheetBounds,
-    this.backBounds,
-    this.stationaryBounds,
+    this.geometry,
     this.motion = const PageMotion(),
     this.fadeSinglePageCurl = false,
   });
@@ -48,9 +46,8 @@ class ReaderPageTransition extends StatefulWidget {
   final Widget child;
   final Future<Uint8List?> Function()? capture;
   final Future<ui.Image?> Function()? captureImage;
-  final Rect Function(Size size, int direction)? sheetBounds;
-  final Rect? Function(Size size, int direction)? backBounds;
-  final Rect? Function(Size size, int direction)? stationaryBounds;
+  final ({Rect sheet, Rect? back, Rect? stationary}) Function(Size, int)?
+  geometry;
   final PageMotion motion;
   final bool fadeSinglePageCurl;
   @override
@@ -65,6 +62,7 @@ class ReaderPageTransitionState extends State<ReaderPageTransition>
   );
   ui.Image? _before, _after;
   Rect? _sheetBounds, _backBounds, _stationaryBounds;
+  bool _fadeSinglePageCurl = false;
   String _style = 'none';
   int _direction = 1;
   bool _running = false, _interrupt = false, _previewReady = true;
@@ -78,6 +76,16 @@ class ReaderPageTransitionState extends State<ReaderPageTransition>
     if (!_previewReady) return;
     if (_animation.value == progress && foldChanged) setState(() {});
     _animation.value = progress;
+  }
+
+  void _readGeometry(int direction) {
+    final box = context.findRenderObject();
+    final geometry = box is RenderBox
+        ? widget.geometry?.call(box.size, direction)
+        : null;
+    _sheetBounds = geometry?.sheet;
+    _backBounds = geometry?.back;
+    _stationaryBounds = geometry?.stationary;
   }
 
   final _queue = <(String, int, Future<void> Function())>[];
@@ -114,6 +122,7 @@ class ReaderPageTransitionState extends State<ReaderPageTransition>
     }
     if (widget.canTurn?.call(direction) == false) return;
     _running = true;
+    _fadeSinglePageCurl = widget.fadeSinglePageCurl;
     _interrupt = _queue.isNotEmpty;
     ui.Image? before, after;
     try {
@@ -152,16 +161,7 @@ class ReaderPageTransitionState extends State<ReaderPageTransition>
         if (mounted) await move();
         return;
       }
-      final box = context.findRenderObject();
-      _sheetBounds = box is RenderBox
-          ? widget.sheetBounds?.call(box.size, direction)
-          : null;
-      _backBounds = box is RenderBox
-          ? widget.backBounds?.call(box.size, direction)
-          : null;
-      _stationaryBounds = box is RenderBox
-          ? widget.stationaryBounds?.call(box.size, direction)
-          : null;
+      _readGeometry(direction);
       before = await _capture();
       if (!mounted) return;
       if (before == null || _interrupt) {
@@ -223,6 +223,7 @@ class ReaderPageTransitionState extends State<ReaderPageTransition>
     if (_running || widget.canTurn?.call(drag.physical) == false) return;
     _activeDrag = drag;
     _running = true;
+    _fadeSinglePageCurl = widget.fadeSinglePageCurl;
     _previewReady = false;
     ui.Image? before, after;
     var previewed = false;
@@ -243,16 +244,7 @@ class ReaderPageTransitionState extends State<ReaderPageTransition>
           _animation.value = drag.progress;
         });
       } else {
-        final box = context.findRenderObject();
-        _sheetBounds = box is RenderBox
-            ? widget.sheetBounds?.call(box.size, drag.physical)
-            : null;
-        _backBounds = box is RenderBox
-            ? widget.backBounds?.call(box.size, drag.physical)
-            : null;
-        _stationaryBounds = box is RenderBox
-            ? widget.stationaryBounds?.call(box.size, drag.physical)
-            : null;
+        _readGeometry(drag.physical);
         before = await _capture();
         if (!mounted || drag.canceled) return;
         if (before == null) {
@@ -366,7 +358,7 @@ class ReaderPageTransitionState extends State<ReaderPageTransition>
                   sheetBounds: _sheetBounds,
                   backBounds: _backBounds,
                   stationaryBounds: _stationaryBounds,
-                  fadeSinglePageCurl: widget.fadeSinglePageCurl,
+                  fadeSinglePageCurl: _fadeSinglePageCurl,
                 ),
               ),
             ),

@@ -78,17 +78,24 @@ class PacedReaderSimulation extends Simulation {
 }
 
 class ReaderPagePhysics extends PageScrollPhysics {
-  const ReaderPagePhysics({super.parent, this.isAnimating, this.swipeOrigin});
+  const ReaderPagePhysics({
+    super.parent,
+    this.isAnimating,
+    this.swipeOrigin,
+    this.swipeExtent,
+  });
   final bool Function()? isAnimating;
   final int? Function()? swipeOrigin;
+  final double Function()? swipeExtent;
   @override
   ReaderPagePhysics applyTo(ScrollPhysics? ancestor) => ReaderPagePhysics(
     parent: buildParent(ancestor),
     isAnimating: isAnimating,
     swipeOrigin: swipeOrigin,
+    swipeExtent: swipeExtent,
   );
 
-  ({double first, double last, double stride})? _swipeBounds(
+  ({double first, double last, double stride, int origin})? _swipeBounds(
     ScrollMetrics position,
   ) {
     final origin = swipeOrigin?.call();
@@ -103,6 +110,7 @@ class ReaderPagePhysics extends PageScrollPhysics {
       first: math.max(position.minScrollExtent, (origin - 1) * stride),
       last: math.min(position.maxScrollExtent, (origin + 1) * stride),
       stride: stride,
+      origin: origin,
     );
   }
 
@@ -125,12 +133,17 @@ class ReaderPagePhysics extends PageScrollPhysics {
     if (isAnimating?.call() ?? false) return null;
     final bounds = _swipeBounds(position);
     if (bounds != null) {
-      // Same directional snap as PageView, bounded by the page that opened
-      // the swipe. A fast release at the far edge cannot start another turn.
+      // Measure release intent against the fitted paper. While dragging,
+      // every scroll pixel still corresponds to one pointer pixel.
       final tolerance = toleranceFor(position);
       final start = position.pixels;
       final bias = velocity.abs() > tolerance.velocity ? velocity.sign / 2 : 0;
-      final page = (start / bounds.stride + bias).round();
+      final extent = swipeExtent?.call() ?? bounds.stride;
+      final paper = extent > 0
+          ? math.min(extent, bounds.stride)
+          : bounds.stride;
+      final travelled = start - bounds.origin * bounds.stride;
+      final page = bounds.origin + (travelled / paper + bias).round();
       final target = (page * bounds.stride).clamp(bounds.first, bounds.last);
       if (start == target) return null;
       return PacedReaderSimulation(

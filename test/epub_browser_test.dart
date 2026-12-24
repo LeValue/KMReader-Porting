@@ -486,41 +486,43 @@ figure{width:65%;margin:0;break-after:column} img,svg{width:100%;height:auto}
     timeout: const Timeout(Duration(minutes: 2)),
     skip: Platform.environment['KMREADER_BROWSER_TEST'] != '1',
   );
-  test(
-    'chapter touch drags preserve the input iframe and subsequent navigation',
-    () async {
-      final file = fixture(directory);
-      final document = EpubDocument.open(file.path);
-      final host = await EpubHost.open(document, filePath: file.path);
-      try {
-        final result = await Process.run('python3', [
-          'tool/epub_chapter_drag_smoke.py',
-          host.reader.toString(),
-          jsonEncode({
-            'url': host.publication.toString(),
-            'preferences': EpubPreferences.fromJson({
-              'theme': 'white',
-              'transition': 'slide',
-              'followGesture': true,
-            }).toJson(),
-            'nonce': 'chapter-drag',
-            'direction': 'ltr',
-            'href': 'one.xhtml',
-          }),
-        ]);
-        expect(
-          result.exitCode,
-          0,
-          reason: '${result.stdout}\n${result.stderr}',
-        );
-      } finally {
-        await host.close();
-        document.close();
-      }
-    },
-    timeout: const Timeout(Duration(minutes: 2)),
-    skip: Platform.environment['KMREADER_BROWSER_TEST'] != '1',
-  );
+  for (final direction in ['ltr', 'rtl']) {
+    test(
+      'chapter drags preserve mouse alignment and subsequent navigation ($direction)',
+      () async {
+        final file = fixture(directory, readingDirection: direction);
+        final document = EpubDocument.open(file.path);
+        final host = await EpubHost.open(document, filePath: file.path);
+        try {
+          final result = await Process.run('python3', [
+            'tool/epub_chapter_drag_smoke.py',
+            host.reader.toString(),
+            jsonEncode({
+              'url': host.publication.toString(),
+              'preferences': EpubPreferences.fromJson({
+                'theme': 'white',
+                'transition': 'slide',
+                'followGesture': true,
+              }).toJson(),
+              'nonce': 'chapter-drag',
+              'direction': direction,
+              'href': 'one.xhtml',
+            }),
+          ]);
+          expect(
+            result.exitCode,
+            0,
+            reason: '${result.stdout}\n${result.stderr}',
+          );
+        } finally {
+          await host.close();
+          document.close();
+        }
+      },
+      timeout: const Timeout(Duration(minutes: 2)),
+      skip: Platform.environment['KMREADER_BROWSER_TEST'] != '1',
+    );
+  }
   for (final (width, direction) in [
     (390, 'ltr'),
     (393, 'ltr'),

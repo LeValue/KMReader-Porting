@@ -33,7 +33,9 @@ class ReadingSession extends ChangeNotifier {
   int indexForPage(int value) => _coverOffset == 1 && value == 1
       ? 0
       : _coverOffset + (value - _coverOffset - 1) ~/ step;
-  int visiblePages(int index) => _coverOffset == 1 && index == 0 ? 1 : step;
+  int visiblePages(int index) => _coverOffset == 1 && index == 0
+      ? 1
+      : (count - firstPage(index) + 1).clamp(0, step);
   int get itemIndex => indexForPage(page);
   int get itemCount => _coverOffset + ((count - _coverOffset) / step).ceil();
   bool get atEnd => itemIndex + 1 >= itemCount;
