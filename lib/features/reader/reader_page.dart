@@ -28,6 +28,7 @@ import '../../core/document_cache.dart';
 import '../../core/file_export.dart';
 import '../../core/translation.dart';
 import '../../ui/common.dart';
+import '../../ui/content_lock.dart';
 import '../../ui/strings.dart';
 import '../../ui/reader_options.dart';
 import '../../ui/theme.dart';
@@ -1431,6 +1432,14 @@ class _ReaderPageState extends State<ReaderPage>
       final next = await NextBookResolver(widget.repository)
           .after(widget.book, readListId: _readListId);
       if (!mounted || next == null) return;
+      if (!await unlockItem(
+            context,
+            widget.repository,
+            CatalogItem('books', next.json),
+          ) ||
+          !mounted) {
+        return;
+      }
       Navigator.of(context).pushReplacement(
         MaterialPageRoute<void>(
           builder: (_) => ReaderPage(

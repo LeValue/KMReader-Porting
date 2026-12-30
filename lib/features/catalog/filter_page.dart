@@ -8,6 +8,7 @@ import '../../core/models.dart';
 import '../../core/repository.dart';
 import '../../core/smart_lists.dart';
 import '../../ui/common.dart';
+import '../../ui/content_lock.dart';
 import '../../ui/strings.dart';
 import 'catalog_page.dart';
 import 'list_actions.dart';
@@ -151,7 +152,15 @@ class _FilterPageState extends State<FilterPage> {
           title: 'Library',
           selected: text(row['value']),
           choices: {
-            for (final item in libraries) text(item['id']): text(item['name']),
+            for (final item in libraries)
+              if (widget.repository.locks.visible(
+                CatalogItem('libraries', item),
+              ))
+                text(item['id']): catalogTitle(
+                  context,
+                  widget.repository,
+                  CatalogItem('libraries', item),
+                ),
           },
           translateChoices: false,
           searchable: true,
@@ -358,7 +367,21 @@ class _FilterPageState extends State<FilterPage> {
             child: Text(
               text(row['label'], text(row['value'])).isEmpty
                   ? tr(context, 'Choose')
-                  : text(row['label'], text(row['value'])),
+                  : catalogTitle(
+                      context,
+                      widget.repository,
+                      CatalogItem(
+                        field == 'libraryId'
+                            ? 'libraries'
+                            : field == 'seriesId'
+                            ? 'series'
+                            : 'lists',
+                        {
+                          'id': row['value'],
+                          'name': text(row['label'], text(row['value'])),
+                        },
+                      ),
+                    ),
             ),
           )
         else if (!unary && filterEnums[field] != null)

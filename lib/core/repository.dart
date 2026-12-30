@@ -10,6 +10,7 @@ import 'package:path/path.dart' as p;
 
 import 'api.dart';
 import 'models.dart';
+import 'content_locks.dart';
 import 'store.dart';
 import 'cache.dart';
 import 'media_cache.dart';
@@ -71,6 +72,7 @@ class Repository extends ChangeNotifier {
   bool get prefetchDownloadCover => true;
   final KomgaApi api;
   final LocalStore store;
+  ContentLocks get locks => store.contentPrivacy.forProfile(profile.id);
   late final BrowsePreferences browse = BrowsePreferences(store);
   late final MediaCache mediaCache = MediaCache(directory, store, profile.id);
   final Directory directory;

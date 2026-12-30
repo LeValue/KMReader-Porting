@@ -9,6 +9,7 @@ import '../../core/reader_launch.dart';
 import '../../core/kindle/repository.dart';
 import '../kindle/kindle_document_page.dart';
 import '../../ui/common.dart';
+import '../../ui/content_lock.dart';
 import '../../ui/strings.dart';
 import '../reader/reader_page.dart';
 import 'catalog_page.dart';
@@ -27,7 +28,10 @@ class DetailPage extends StatelessWidget {
   final CatalogItem item;
   @override
   Widget build(BuildContext context) => ListenableBuilder(
-    listenable: repository.catalogChanges,
+    listenable: Listenable.merge([
+      repository.catalogChanges,
+      repository.store.contentPrivacy,
+    ]),
     builder: (context, _) {
       final key = item.kind == 'books'
           ? 'book:${item.id}'
@@ -35,8 +39,15 @@ class DetailPage extends StatelessWidget {
       final cached = repository.store.cached(repository.profile.id, key);
       final current = cached == null
           ? item
-          : CatalogItem(item.kind, object(cached), readListId: item.readListId);
-      return _DetailContent(repository: repository, item: current);
+          : CatalogItem(item.kind, {
+              ...item.json,
+              ...object(cached),
+            }, readListId: item.readListId);
+      return ContentGate(
+        repository: repository,
+        item: current,
+        child: _DetailContent(repository: repository, item: current),
+      );
     },
   );
 }
@@ -50,6 +61,8 @@ class _DetailContent extends StatelessWidget {
     appBar: AppBar(
       title: Text(item.title),
       actions: [
+        if (item.kind == 'books' || item.kind == 'series')
+          ContentLockButton(repository: repository, item: item),
         if (repository.profile.source == 'komga')
           RefreshCoverButton(repository: repository, item: item),
         if (repository is KindleRepository &&
@@ -142,10 +155,14 @@ class _DetailContent extends StatelessWidget {
               load: () => repository.book(item.id),
               builder: (context, book) => ListenableBuilder(
                 listenable: repository,
-                builder: (context, _) => _BookDetail(
+                builder: (context, _) => ContentGate(
                   repository: repository,
-                  book: repository.overlay(book),
-                  readListId: item.readListId,
+                  item: CatalogItem('books', book.json),
+                  child: _BookDetail(
+                    repository: repository,
+                    book: repository.overlay(book),
+                    readListId: item.readListId,
+                  ),
                 ),
               ),
             ),

@@ -84,6 +84,7 @@ class BackgroundDownloads with WidgetsBindingObserver {
     if (!supported) return;
     if (_initialized || _disposed) return;
     _initialized = true;
+    store.contentPrivacy.addListener(refresh);
     final state = WidgetsBinding.instance.lifecycleState;
     _foreground = state == null || state == AppLifecycleState.resumed;
     WidgetsBinding.instance.addObserver(this);
@@ -325,6 +326,7 @@ class BackgroundDownloads with WidgetsBindingObserver {
     _debounce?.cancel();
     _poll?.cancel();
     if (supported && _initialized) {
+      store.contentPrivacy.removeListener(refresh);
       WidgetsBinding.instance.removeObserver(this);
       channel.setMethodCallHandler(null);
     }

@@ -39,7 +39,10 @@ class SystemLibraryIndex {
         for (final profile in store.servers)
           if (!profile.isProtected && !profile.isKindle)
             for (final row in store.downloads(profile.id))
-              if (row['status'] == 'ready')
+              if (row['status'] == 'ready' &&
+                  !store.contentPrivacy
+                      .forProfile(profile.id)
+                      .protected(CatalogItem('books', object(row['book']))))
                 _entry(profile.id, Book(object(row['book']))),
     ];
     entries.removeWhere((entry) => text(entry['title']).trim().isEmpty);

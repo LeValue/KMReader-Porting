@@ -9,6 +9,7 @@ import '../../core/local_library.dart';
 import '../../core/models.dart';
 import '../../core/reader_launch.dart';
 import '../../ui/common.dart';
+import '../../ui/content_lock.dart';
 import '../../ui/strings.dart';
 import 'document_readers.dart';
 import 'reader_page.dart';
@@ -85,6 +86,13 @@ class _ReaderWindowPageState extends State<ReaderWindowPage> {
       final book = !local && copy?['status'] == 'ready'
           ? repository.overlay(Book(object(copy!['book'])))
           : await repository.book(launch.book);
+      final target = CatalogItem('books', book.json);
+      if (launch.indexed && repository.locks.protected(target)) {
+        throw const ApiFailure('This indexed download is no longer available.');
+      }
+      if (!mounted || !await unlockItem(context, repository, target)) {
+        throw const ApiFailure('Device authentication is required.');
+      }
       final original = repository.bookFile(book);
       if ((local || launch.indexed) && !await original.exists()) {
         throw const ApiFailure('The downloaded file is missing.');

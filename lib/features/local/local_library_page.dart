@@ -8,6 +8,7 @@ import '../../core/local_library.dart';
 import '../../core/models.dart';
 import '../../core/reader_launch.dart';
 import '../../ui/common.dart';
+import '../../ui/content_lock.dart';
 import '../../ui/strings.dart';
 import '../reader/document_readers.dart';
 import '../reader/reader_page.dart';
@@ -169,6 +170,10 @@ class _LocalLibraryPageState extends State<LocalLibraryPage> {
   }
 
   Future<void> _open(Book book) async {
+    if (!await unlockItem(context, library, CatalogItem('books', book.json)) ||
+        !mounted) {
+      return;
+    }
     final file = library.bookFile(book);
     if (!await file.exists()) {
       if (mounted) {
@@ -234,39 +239,73 @@ class _LocalLibraryPageState extends State<LocalLibraryPage> {
   @override
   Widget build(BuildContext context) => Scaffold(
     appBar: widget.standalone
-        ? AppBar(title: Text(tr(context, 'Local Books')))
+        ? AppBar(
+            title: Text(tr(context, 'Local Books')),
+            actions: [
+              IconButton(
+                tooltip: tr(context, 'Protected content'),
+                icon: const Icon(Icons.admin_panel_settings_outlined),
+                onPressed: () => Navigator.push(
+                  context,
+                  MaterialPageRoute<void>(
+                    builder: (_) => ContentLockSettings(repository: library),
+                  ),
+                ),
+              ),
+            ],
+          )
         : null,
     body: ListenableBuilder(
-      listenable: library,
+      listenable: Listenable.merge([library, library.store.contentPrivacy]),
       builder: (context, _) {
-        final books = library.books;
+        final books = library.books
+            .where(
+              (book) => library.locks.visible(CatalogItem('books', book.json)),
+            )
+            .toList();
         return Column(
           children: [
             Padding(
               padding: const EdgeInsets.all(20),
-              child: Row(
-                children: [
-                  Expanded(
-                    child: Text(
-                      tr(
-                        context,
-                        'Import EPUB, PDF or comic archives (CBZ, CBR, CB7, CBT).',
+              child: LayoutBuilder(
+                builder: (context, constraints) {
+                  final label = Text(
+                    tr(
+                      context,
+                      'Import EPUB, PDF or comic archives (CBZ, CBR, CB7, CBT).',
+                    ),
+                  );
+                  final actions = Wrap(
+                    alignment: WrapAlignment.end,
+                    crossAxisAlignment: WrapCrossAlignment.center,
+                    children: [
+                      ContentAccessButton(repository: library),
+                      if (widget.app.localFolders.supported)
+                        IconButton(
+                          tooltip: tr(context, 'Watched Folders'),
+                          onPressed: _manageFolders,
+                          icon: const Icon(Icons.folder_open),
+                        ),
+                      FilledButton.icon(
+                        onPressed: _importing ? null : _import,
+                        icon: const Icon(Icons.add),
+                        label: Text(tr(context, 'Import Files')),
                       ),
-                    ),
-                  ),
-                  const SizedBox(width: 12),
-                  if (widget.app.localFolders.supported)
-                    IconButton(
-                      tooltip: tr(context, 'Watched Folders'),
-                      onPressed: _manageFolders,
-                      icon: const Icon(Icons.folder_open),
-                    ),
-                  FilledButton.icon(
-                    onPressed: _importing ? null : _import,
-                    icon: const Icon(Icons.add),
-                    label: Text(tr(context, 'Import Files')),
-                  ),
-                ],
+                    ],
+                  );
+                  return constraints.maxWidth < 480
+                      ? Column(
+                          crossAxisAlignment: CrossAxisAlignment.end,
+                          children: [label, const SizedBox(height: 8), actions],
+                        )
+                      : Row(
+                          children: [
+                            Expanded(child: label),
+                            const SizedBox(width: 12),
+                            actions,
+                          ],
+                        );
+                },
               ),
             ),
             if (_importing) const LinearProgressIndicator(),
@@ -277,53 +316,66 @@ class _LocalLibraryPageState extends State<LocalLibraryPage> {
                       itemCount: books.length,
                       itemBuilder: (context, index) {
                         final book = books[index];
+                        final item = CatalogItem('books', book.json);
+                        final locked = !library.locks.accessible(item);
                         return ListTile(
                           leading: Icon(
-                            book.format == 'comic'
+                            locked
+                                ? Icons.lock_outline
+                                : book.format == 'comic'
                                 ? Icons.collections_bookmark_outlined
                                 : Icons.menu_book_outlined,
                           ),
-                          title: Text(book.title),
+                          title: Text(catalogTitle(context, library, item)),
                           subtitle: Text(
                             '${book.format.toUpperCase()}${book.page > 0 ? ' · ${book.page} / ${book.pages}' : ''}',
                           ),
                           onTap: () => _open(book),
-                          trailing: ReaderLaunch.supported
-                              ? PopupMenuButton<String>(
-                                  onSelected: (action) async {
-                                    if (action == 'remove') {
-                                      await _remove(book);
-                                    } else {
-                                      try {
-                                        await ReaderLaunch(
-                                          library.profile.id,
-                                          book.id,
-                                        ).openWindow();
-                                      } catch (failure) {
-                                        if (context.mounted) {
-                                          showError(context, failure);
-                                        }
-                                      }
-                                    }
-                                  },
-                                  itemBuilder: (context) => [
-                                    PopupMenuItem(
-                                      value: 'window',
-                                      child: Text(
-                                        tr(context, 'Open in New Window'),
-                                      ),
-                                    ),
-                                    PopupMenuItem(
-                                      value: 'remove',
-                                      child: Text(tr(context, 'Remove')),
-                                    ),
-                                  ],
-                                )
-                              : IconButton(
-                                  tooltip: tr(context, 'Remove'),
-                                  icon: const Icon(Icons.delete_outline),
-                                  onPressed: () => _remove(book),
+                          trailing: PopupMenuButton<String>(
+                            onSelected: (action) async {
+                              if (action == 'lock') {
+                                await editContentLock(context, library, item);
+                              } else if (action == 'remove') {
+                                await _remove(book);
+                              } else {
+                                try {
+                                  await ReaderLaunch(
+                                    library.profile.id,
+                                    book.id,
+                                  ).openWindow();
+                                } catch (failure) {
+                                  if (context.mounted) {
+                                    showError(context, failure);
+                                  }
+                                }
+                              }
+                            },
+                            itemBuilder: (context) => [
+                              PopupMenuItem(
+                                value: 'lock',
+                                child: Text(
+                                  tr(
+                                    context,
+                                    library.locks.direct(item) == null
+                                        ? 'Lock content'
+                                        : 'Edit content lock',
+                                  ),
                                 ),
+                              ),
+                              if (!locked && ReaderLaunch.supported)
+                                PopupMenuItem(
+                                  value: 'window',
+                                  child: Text(
+                                    tr(context, 'Open in New Window'),
+                                  ),
+                                ),
+                              if (!locked)
+                                PopupMenuItem(
+                                  value: 'remove',
+                                  child: Text(tr(context, 'Remove')),
+                                ),
+                            ],
+                          ),
                         );
                       },
                     ),

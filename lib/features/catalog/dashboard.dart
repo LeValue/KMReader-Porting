@@ -5,6 +5,7 @@ import '../../core/models.dart';
 import '../../core/repository.dart';
 import '../../core/read_list_reading.dart';
 import '../../ui/common.dart';
+import '../../ui/content_lock.dart';
 import '../../ui/section_scroll_view.dart';
 import '../../ui/strings.dart';
 import 'catalog_page.dart';
@@ -118,9 +119,12 @@ class _DashboardState extends State<Dashboard> {
       if (!context.mounted) return;
       final libraries = {
         for (final value in data as List)
-          text(object(value)['id']): text(object(value)['name']),
+          text(object(value)['id']): CatalogItem('libraries', object(value)),
       };
-      final picked = selected.toSet();
+      final picked = selected.where((id) {
+        final item = libraries[id];
+        return item != null && repository.locks.visible(item);
+      }).toSet();
       final saved = await showDialog<List<String>>(
         context: context,
         builder: (dialog) => StatefulBuilder(
@@ -138,17 +142,20 @@ class _DashboardState extends State<Dashboard> {
                       onChanged: (_) => refresh(picked.clear),
                     ),
                     for (final entry in libraries.entries)
-                      CheckboxListTile(
-                        title: Text(entry.value),
-                        value: picked.contains(entry.key),
-                        onChanged: (value) => refresh(() {
-                          if (value == true) {
-                            picked.add(entry.key);
-                          } else {
-                            picked.remove(entry.key);
-                          }
-                        }),
-                      ),
+                      if (repository.locks.visible(entry.value))
+                        CheckboxListTile(
+                          title: Text(
+                            catalogTitle(dialog, repository, entry.value),
+                          ),
+                          value: picked.contains(entry.key),
+                          onChanged: (value) => refresh(() {
+                            if (value == true) {
+                              picked.add(entry.key);
+                            } else {
+                              picked.remove(entry.key);
+                            }
+                          }),
+                        ),
                   ],
                 ),
               ).withWheelScrolling(),
@@ -169,7 +176,7 @@ class _DashboardState extends State<Dashboard> {
       if (saved == null || !mounted || repository.closed) return;
       repository.store.setSetting('dashboardLibrary:${repository.profile.id}', {
         'ids': saved,
-        'names': [for (final id in saved) libraries[id] ?? id],
+        'names': [for (final id in saved) libraries[id]?.title ?? id],
       });
       if (_scroll.hasClients) _scroll.jumpTo(0);
       repository.refreshContent();
@@ -180,7 +187,10 @@ class _DashboardState extends State<Dashboard> {
 
   @override
   Widget build(BuildContext context) => ListenableBuilder(
-    listenable: repository.catalogChanges,
+    listenable: Listenable.merge([
+      repository.catalogChanges,
+      repository.store.contentPrivacy,
+    ]),
     builder: (context, _) {
       final scope = object(
         repository.store.setting<dynamic>(
@@ -240,7 +250,16 @@ class _DashboardState extends State<Dashboard> {
                                     libraries.isEmpty
                                         ? tr(context, 'All Libraries')
                                         : libraries.length == 1
-                                        ? (names.firstOrNull ?? libraries.first)
+                                        ? catalogTitle(
+                                            context,
+                                            repository,
+                                            CatalogItem('libraries', {
+                                              'id': libraries.first,
+                                              'name':
+                                                  names.firstOrNull ??
+                                                  libraries.first,
+                                            }),
+                                          )
                                         : '${libraries.length} ${tr(context, 'Libraries')}',
                                     style: Theme.of(context)
                                         .textTheme
@@ -376,7 +395,14 @@ class _DashboardSection extends StatelessWidget {
       libraryIds: libraryIds,
       size: 12,
     ),
-    builder: (context, result) => DecoratedBox(
+    builder: (context, result) => _section(
+      context,
+      result.items.where(repository.locks.visible).toList(),
+    ),
+  );
+
+  Widget _section(BuildContext context, List<CatalogItem> items) {
+    return DecoratedBox(
       decoration: BoxDecoration(
         gradient:
             repository.store.setting<bool>(
@@ -460,7 +486,7 @@ class _DashboardSection extends StatelessWidget {
               ],
             ),
           ),
-          if (result.items.isEmpty)
+          if (items.isEmpty)
             Padding(
               padding: const EdgeInsets.fromLTRB(24, 0, 24, 16),
               child: Text(
@@ -481,10 +507,10 @@ class _DashboardSection extends StatelessWidget {
               child: ListView.separated(
                 scrollDirection: Axis.horizontal,
                 padding: const EdgeInsets.symmetric(horizontal: 24),
-                itemCount: result.items.length,
+                itemCount: items.length,
                 separatorBuilder: (_, _) => const SizedBox(width: 16),
                 itemBuilder: (context, index) {
-                  final item = result.items[index];
+                  final item = items[index];
                   if (cardKind == 'horizontal') {
                     return _ContinueCard(repository: repository, item: item);
                   }
@@ -503,8 +529,8 @@ class _DashboardSection extends StatelessWidget {
           const SizedBox(height: 12),
         ],
       ),
-    ),
-  );
+    );
+  }
 }
 
 class _ContinueCard extends StatelessWidget {
@@ -527,7 +553,14 @@ class _ContinueCard extends StatelessWidget {
                 height: 72,
                 child: ClipRRect(
                   borderRadius: BorderRadius.circular(4),
-                  child: Cover(repository: repository, path: item.thumbnail),
+                  child: lockedCover(
+                    Cover(
+                      key: ValueKey(item.thumbnail),
+                      repository: repository,
+                      path: item.thumbnail,
+                    ),
+                    repository.locks.appearance(item),
+                  ),
                 ),
               ),
               const SizedBox(width: 10),
@@ -537,7 +570,7 @@ class _ContinueCard extends StatelessWidget {
                   mainAxisAlignment: MainAxisAlignment.center,
                   children: [
                     Text(
-                      item.title,
+                      catalogTitle(context, repository, item),
                       maxLines: 2,
                       overflow: TextOverflow.ellipsis,
                       style: const TextStyle(
@@ -547,7 +580,9 @@ class _ContinueCard extends StatelessWidget {
                     ),
                     const SizedBox(height: 6),
                     Text(
-                      item.subtitle,
+                      repository.locks.appearance(item)?.maskTitle == true
+                          ? ''
+                          : item.subtitle,
                       maxLines: 1,
                       overflow: TextOverflow.ellipsis,
                       style: const TextStyle(fontSize: 11),
@@ -581,7 +616,18 @@ class _ReadListSection extends StatelessWidget {
         repository.progressRevision +
         repository.cacheRevision,
     load: () => repository.readLists.continuations(libraryIds: libraryIds),
-    builder: (context, values) => values.isEmpty
+    builder: (context, results) => _cards(
+      context,
+      results
+          .where(
+            (e) => repository.locks.visible(CatalogItem('books', e.book.json)),
+          )
+          .toList(),
+    ),
+  );
+
+  Widget _cards(BuildContext context, List<ReadListContinuation> values) {
+    return values.isEmpty
         ? const SizedBox.shrink()
         : Column(
             crossAxisAlignment: CrossAxisAlignment.start,
@@ -602,6 +648,7 @@ class _ReadListSection extends StatelessWidget {
                   separatorBuilder: (_, _) => const SizedBox(width: 16),
                   itemBuilder: (context, index) {
                     final entry = values[index];
+                    final item = CatalogItem('books', entry.book.json);
                     return SizedBox(
                       width: 300,
                       child: Card(
@@ -623,10 +670,13 @@ class _ReadListSection extends StatelessWidget {
                                 SizedBox(
                                   width: 50,
                                   height: 76,
-                                  child: Cover(
-                                    repository: repository,
-                                    path:
-                                        '/api/v1/books/${Uri.encodeComponent(entry.book.id)}/thumbnail',
+                                  child: lockedCover(
+                                    Cover(
+                                      key: ValueKey(item.thumbnail),
+                                      repository: repository,
+                                      path: item.thumbnail,
+                                    ),
+                                    repository.locks.appearance(item),
                                   ),
                                 ),
                                 const SizedBox(width: 12),
@@ -645,7 +695,7 @@ class _ReadListSection extends StatelessWidget {
                                         ),
                                       ),
                                       Text(
-                                        entry.book.title,
+                                        catalogTitle(context, repository, item),
                                         maxLines: 2,
                                         overflow: TextOverflow.ellipsis,
                                       ),
@@ -682,6 +732,6 @@ class _ReadListSection extends StatelessWidget {
               ),
               const SizedBox(height: 12),
             ],
-          ),
-  );
+          );
+  }
 }

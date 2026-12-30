@@ -616,6 +616,7 @@ class AppController extends ChangeNotifier {
         directory: directory,
       );
     }
+    store.contentPrivacy.relock();
     if (!standaloneReader) store.setSetting('activeServer', profile.id);
     startupError = null;
     repository!.offline = store.setting<bool>('offline:${profile.id}') == true;
@@ -665,6 +666,7 @@ class AppController extends ChangeNotifier {
   }
 
   void disconnect() {
+    store.contentPrivacy.relock();
     _selection++;
     backgroundDownloads.attach(null);
     repository?.dispose();

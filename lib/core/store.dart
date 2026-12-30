@@ -3,6 +3,7 @@ import 'dart:convert';
 import 'package:sqlite3/sqlite3.dart';
 
 import 'models.dart';
+import 'content_locks.dart';
 import 'offline_catalog.dart';
 
 class LocalStore {
@@ -107,6 +108,7 @@ class LocalStore {
     db.execute('PRAGMA user_version=5');
   }
   final Database db;
+  late final ContentPrivacy contentPrivacy = ContentPrivacy(this);
   late final OfflineCatalog offlineCatalog;
   final _progress = <String, Json?>{};
   int _settingsRevision = 0;
@@ -155,6 +157,7 @@ class LocalStore {
         id,
       ]);
       db.execute('DELETE FROM servers WHERE id=?', [id]);
+      db.execute('DELETE FROM settings WHERE key=?', ['contentLocks:$id']);
       for (final table in [
         'cache',
         'progress',
@@ -170,6 +173,7 @@ class LocalStore {
       db.execute('ROLLBACK');
       rethrow;
     }
+    contentPrivacy.forget(id);
   }
 
   dynamic cached(String server, String key) {

@@ -7,6 +7,7 @@ import '../../core/catalog_tools.dart';
 import '../../core/models.dart';
 import '../../core/repository.dart';
 import '../../ui/common.dart';
+import '../../ui/content_lock.dart';
 import '../../ui/strings.dart';
 import 'catalog_page.dart';
 import '../../ui/wheel_scroll.dart';
@@ -187,6 +188,10 @@ class _ListEditorState extends State<ListEditor> {
           if (!_ready) {
             return const Center(child: CircularProgressIndicator.adaptive());
           }
+          final visible = _ids.where((id) {
+            final item = _members[id];
+            return item == null || widget.repository.locks.visible(item);
+          }).toList();
           return Column(
             children: [
               Padding(
@@ -226,7 +231,7 @@ class _ListEditorState extends State<ListEditor> {
                 child: Row(
                   children: [
                     Expanded(
-                      child: Text('${_ids.length} ${tr(context, 'Items')}'),
+                      child: Text('${visible.length} ${tr(context, 'Items')}'),
                     ),
                     TextButton.icon(
                       onPressed: _busy ? null : _add,
@@ -239,27 +244,34 @@ class _ListEditorState extends State<ListEditor> {
               Expanded(
                 child: ReorderableListView.builder(
                   buildDefaultDragHandles: false,
-                  itemCount: _ids.length,
+                  itemCount: visible.length,
                   onReorderItem: (old, target) {
                     if (_busy || !_ordered) return;
                     setState(() {
-                      _ids.insert(target, _ids.removeAt(old));
+                      final from = _ids.indexOf(visible[old]);
+                      final to = _ids.indexOf(visible[target]);
+                      _ids.insert(to, _ids.removeAt(from));
                       _dirty = true;
                     });
                   },
                   itemBuilder: (context, index) {
-                    final id = _ids[index], item = _members[id];
+                    final id = visible[index], item = _members[id];
+                    final locked =
+                        item != null &&
+                        !widget.repository.locks.accessible(item);
                     return ListTile(
                       key: ValueKey(id),
                       title: Text(
-                        item?.title ?? tr(context, 'Unavailable Item'),
+                        item == null
+                            ? tr(context, 'Unavailable Item')
+                            : catalogTitle(context, widget.repository, item),
                         maxLines: 2,
                         overflow: TextOverflow.ellipsis,
                       ),
                       subtitle: item == null ? Text(id) : null,
                       leading: ReorderableDragStartListener(
                         index: index,
-                        enabled: _ordered && !_busy,
+                        enabled: _ordered && !_busy && !locked,
                         child: Icon(
                           CupertinoIcons.line_horizontal_3,
                           color: _ordered
@@ -269,10 +281,10 @@ class _ListEditorState extends State<ListEditor> {
                       ),
                       trailing: IconButton(
                         tooltip: tr(context, 'Remove'),
-                        onPressed: _busy || _ids.length <= 1
+                        onPressed: _busy || locked || _ids.length <= 1
                             ? null
                             : () => setState(() {
-                                _ids.removeAt(index);
+                                _ids.remove(id);
                                 _dirty = true;
                               }),
                         icon: const Icon(CupertinoIcons.minus_circle),

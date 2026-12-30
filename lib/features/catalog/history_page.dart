@@ -8,6 +8,7 @@ import '../../core/api.dart';
 import '../../core/repository.dart';
 import '../../core/reading_stats.dart';
 import '../../ui/common.dart';
+import '../../ui/content_lock.dart';
 import '../../ui/section_scroll_view.dart';
 import '../../ui/strings.dart';
 import 'catalog_page.dart';
@@ -99,7 +100,13 @@ class _ReadingStatsPageState extends State<ReadingStatsPage> {
         selected: _library ?? '',
         choices: {
           '': tr(context, 'All Libraries'),
-          for (final l in libraries) text(l['id']): text(l['name']),
+          for (final l in libraries)
+            if (widget.repository.locks.visible(CatalogItem('libraries', l)))
+              text(l['id']): catalogTitle(
+                context,
+                widget.repository,
+                CatalogItem('libraries', l),
+              ),
         },
         translateChoices: false,
         searchable: true,
@@ -205,7 +212,16 @@ class _ReadingStatsPageState extends State<ReadingStatsPage> {
           children: [
             ReadingStatsOverview(
               data: data,
-              library: _libraryName ?? tr(context, 'All Libraries'),
+              library: _libraryName == null
+                  ? tr(context, 'All Libraries')
+                  : catalogTitle(
+                      context,
+                      widget.repository,
+                      CatalogItem('libraries', {
+                        'id': _library,
+                        'name': _libraryName,
+                      }),
+                    ),
               onScope: _scope,
               range: _range,
               onRange: (value) => setState(() => _range = value),
@@ -425,6 +441,29 @@ class _ServerEventsPageState extends State<ServerEventsPage> {
                   ),
             ],
           );
+        }
+        final properties = object(event['properties']);
+        final book = text(event['bookId'], text(properties['bookId']));
+        final series = text(event['seriesId'], text(properties['seriesId']));
+        final library = text(event['libraryId'], text(properties['libraryId']));
+        final target = CatalogItem(
+          book.isNotEmpty
+              ? 'books'
+              : series.isNotEmpty
+              ? 'series'
+              : 'libraries',
+          {
+            'id': book.isNotEmpty
+                ? book
+                : series.isNotEmpty
+                ? series
+                : library,
+            'seriesId': series,
+            'libraryId': library,
+          },
+        );
+        if (!widget.repository.locks.accessible(target)) {
+          return const SizedBox.shrink();
         }
         return ExpansionTile(
           leading: const Icon(CupertinoIcons.clock),

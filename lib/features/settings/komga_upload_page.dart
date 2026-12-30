@@ -54,6 +54,7 @@ class _State extends State<KomgaUploadPage> {
   final _folderScroll = AppScrollController(),
       _queueScroll = AppScrollController();
   final _queue = <_Upload>[];
+  final _protectedJournal = <Json>[];
   List<Json> _libraries = [];
   List<String> _folders = [];
   Json _capabilities = {};
@@ -83,6 +84,12 @@ class _State extends State<KomgaUploadPage> {
     for (final row in values) {
       final operation = object(row['operation']);
       if (text(operation['id']).isEmpty) continue;
+      if (!widget.repository.locks.accessible(
+        CatalogItem('libraries', {'id': operation['library']}),
+      )) {
+        _protectedJournal.add(row);
+        continue;
+      }
       _queue.add(
         _Upload(
           name: text(operation['filename']),
@@ -113,6 +120,7 @@ class _State extends State<KomgaUploadPage> {
   }
 
   void _persist() => widget.repository.store.setSetting(journalKey, [
+    ..._protectedJournal,
     for (final row in _queue)
       if (row.operation != null) row.journal,
   ]);
@@ -122,7 +130,14 @@ class _State extends State<KomgaUploadPage> {
     try {
       final dto = await admin.uploadLibraries();
       if (!mounted) return;
-      _libraries = (dto['libraries'] as List).map(object).toList();
+      _libraries = (dto['libraries'] as List)
+          .map(object)
+          .where(
+            (library) => widget.repository.locks.accessible(
+              CatalogItem('libraries', library),
+            ),
+          )
+          .toList();
       _capabilities = object(dto['capabilities']);
       _maxBytes = integer(dto['max_upload_bytes']);
       _configured = true;

@@ -461,9 +461,9 @@ class CatalogTools {
     repository.removeCatalogItem(kind, id);
   }
 
-  Future<void> batchProgress(List<CatalogItem> items, bool read) async {
+  Future<Iterable<Book>> _batchBooks(List<CatalogItem> items) async {
     final books = <String, Book>{};
-    for (final item in items) {
+    for (final item in items.where(repository.locks.accessible)) {
       if (item.kind == 'books') {
         books[item.id] = item.book;
       } else if (item.kind == 'series') {
@@ -473,32 +473,20 @@ class CatalogTools {
             'seriesId': {'operator': 'is', 'value': item.id},
           },
         );
-        for (final child in children) {
+        for (final child in children.where(repository.locks.accessible)) {
           books[child.id] = child.book;
         }
       }
     }
-    repository.markBooks(books.values, read);
+    return books.values;
+  }
+
+  Future<void> batchProgress(List<CatalogItem> items, bool read) async {
+    repository.markBooks(await _batchBooks(items), read);
   }
 
   Future<void> batchDownload(List<CatalogItem> items) async {
-    final books = <String, Book>{};
-    for (final item in items) {
-      if (item.kind == 'books') {
-        books[item.id] = item.book;
-      } else if (item.kind == 'series') {
-        final children = await all(
-          'books',
-          condition: {
-            'seriesId': {'operator': 'is', 'value': item.id},
-          },
-        );
-        for (final child in children) {
-          books[child.id] = child.book;
-        }
-      }
-    }
-    await Future.wait(books.values.map(repository.download));
+    await Future.wait((await _batchBooks(items)).map(repository.download));
   }
 
   void _admin() {

@@ -7,6 +7,7 @@ import 'package:intl/intl.dart';
 import '../../core/models.dart';
 import '../../core/repository.dart';
 import '../../ui/common.dart';
+import '../../ui/content_lock.dart';
 import '../../ui/strings.dart';
 import '../catalog/catalog_page.dart';
 import '../settings/cache_settings.dart';
@@ -64,9 +65,19 @@ class DownloadsPage extends StatelessWidget {
       ],
     ),
     body: ListenableBuilder(
-      listenable: repository,
+      listenable: Listenable.merge([
+        repository,
+        repository.store.contentPrivacy,
+      ]),
       builder: (context, _) {
-        final items = repository.store.downloads(repository.profile.id);
+        final items = repository.store
+            .downloads(repository.profile.id)
+            .where(
+              (row) => repository.locks.visible(
+                CatalogItem('books', object(row['book'])),
+              ),
+            )
+            .toList();
         if (items.isEmpty) {
           return const EmptyView(
             title: 'No Downloads',
@@ -167,6 +178,8 @@ class DownloadsPage extends StatelessWidget {
 
   Widget _downloadRow(BuildContext context, Json item) {
     final book = repository.overlay(Book(object(item['book'])));
+    final target = CatalogItem('books', book.json);
+    final style = repository.locks.appearance(target);
     final progress =
         repository.downloading[book.id] ??
         (item['status'] == 'downloading' && item['fraction'] is num
@@ -182,18 +195,22 @@ class DownloadsPage extends StatelessWidget {
         height: 64,
         child: ClipRRect(
           borderRadius: BorderRadius.circular(5),
-          child: Cover(
-            repository: repository,
-            path: '/api/v1/books/${Uri.encodeComponent(book.id)}/thumbnail',
+          child: lockedCover(
+            Cover(repository: repository, path: target.thumbnail),
+            style,
           ),
         ),
       ),
-      title: Text(book.title, maxLines: 2, overflow: TextOverflow.ellipsis),
+      title: Text(
+        catalogTitle(context, repository, target),
+        maxLines: 2,
+        overflow: TextOverflow.ellipsis,
+      ),
       key: ValueKey(book.id),
       subtitle: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
-          if (book.seriesTitle.isNotEmpty)
+          if (style?.maskTitle != true && book.seriesTitle.isNotEmpty)
             Text(
               book.seriesTitle,
               maxLines: 1,
@@ -210,6 +227,8 @@ class DownloadsPage extends StatelessWidget {
                 ? tr(context, 'Queued')
                 : item['status'] == 'ready'
                 ? _size(context, integer(item['size']))
+                : style != null
+                ? tr(context, 'Download interrupted')
                 : text(item['error'], tr(context, 'Download interrupted')),
           ),
           if (progress != null)
@@ -221,7 +240,9 @@ class DownloadsPage extends StatelessWidget {
       ),
       onTap: () =>
           openItem(context, repository, CatalogItem('books', book.json)),
-      trailing: progress != null || queued
+      trailing: style != null
+          ? const Icon(Icons.lock_outline)
+          : progress != null || queued
           ? IconButton(
               tooltip: tr(context, 'Cancel'),
               onPressed: () => repository.cancelDownload(book.id),

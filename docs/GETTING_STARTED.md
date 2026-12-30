@@ -55,6 +55,23 @@ Add an Amazon.it account under **Settings → Servers**. The Kindle integration
 offers supported reading positions in the EPUB reader and can send personal
 documents. See [Kindle](KINDLE_IMPORT.md) for setup, sync and limitations.
 
+## Protect books, series and libraries
+
+Use the lock in book or series details, next to a library in **Libraries**, or
+in a local book’s menu. Confirm with the device screen lock or Windows Hello.
+Under **Settings → Protected content**, choose whether to blur covers, hide
+titles, hide entries entirely or keep them visible and require authentication
+to open them. Turn off **Inherit visibility** to customize one lock. A book
+override takes precedence over its series, then its library, then the app default.
+
+Open **Protected content** to find hidden entries, change or remove a lock, or
+lock everything again. Opening a protected book unlocks its enclosing library
+and series for the session. Separately locked siblings still require authentication.
+Returning from the background while content is unlocked requires authentication.
+
+Locks are local to each profile on this device. They do not encrypt files or
+metadata, change server permissions or affect other clients.
+
 ## Get help
 
 Use the version from **Settings → About** when reporting a problem. Include

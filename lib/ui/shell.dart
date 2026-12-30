@@ -24,6 +24,7 @@ import '../features/catalog/smart_lists_page.dart';
 import '../features/offline/downloads_page.dart';
 import '../features/settings/settings_page.dart';
 import 'common.dart';
+import 'content_lock.dart';
 import 'strings.dart';
 import 'wheel_scroll.dart';
 
@@ -259,6 +260,7 @@ class _AppShellState extends State<AppShell> {
           : AppBar(
               title: Text(tr(context, _labels[_index])),
               actions: [
+                if (_index < 3) ContentAccessButton(repository: repository),
                 if (repository is KindleRepository)
                   IconButton(
                     tooltip: tr(context, 'Send to Kindle'),
@@ -305,6 +307,7 @@ class _AppShellState extends State<AppShell> {
                                 ),
                               ),
                             ),
+                            ContentAccessButton(repository: repository),
                           ],
                         ),
                       ),
@@ -563,49 +566,74 @@ class _LibraryBrowser extends StatelessWidget {
               AsyncPanel<dynamic>(
                 load: () =>
                     repository.get('/api/v1/libraries', cacheFirst: true),
-                builder: (context, data) => ListView(
-                  children: [
-                    for (final value in data as List)
-                      ListTile(
-                        leading: const Icon(CupertinoIcons.book),
-                        title: Text(text(object(value)['name'])),
-                        trailing: const Icon(
-                          CupertinoIcons.chevron_right,
-                          size: 16,
-                        ),
-                        onTap: () => Navigator.push(
-                          context,
-                          MaterialPageRoute<void>(
-                            builder: (_) => Scaffold(
-                              appBar: AppBar(
-                                title: Text(text(object(value)['name'])),
-                              ),
-                              body: CatalogPageView(
-                                repository: repository,
-                                preferenceScope:
-                                    'library:${object(value)['id']}',
-                                kind: repository.supportsSeries
-                                    ? 'series'
-                                    : 'books',
-                                condition: {
-                                  'libraryId': {
-                                    'operator': 'is',
-                                    'value': object(value)['id'],
-                                  },
-                                },
-                              ),
-                            ),
-                          ),
-                        ),
-                      ),
-                  ],
-                ).withWheelScrolling(),
+                builder: (context, data) => ListenableBuilder(
+                  listenable: repository.store.contentPrivacy,
+                  builder: (context, _) => ListView(
+                    children: [
+                      for (final item
+                          in (data as List)
+                              .map(
+                                (value) =>
+                                    CatalogItem('libraries', object(value)),
+                              )
+                              .where(repository.locks.visible))
+                        _LibraryTile(repository: repository, item: item),
+                    ],
+                  ).withWheelScrolling(),
+                ),
               ),
             ],
           ),
         ),
       ],
     ),
+  );
+}
+
+class _LibraryTile extends StatelessWidget {
+  const _LibraryTile({required this.repository, required this.item});
+  final Repository repository;
+  final CatalogItem item;
+  @override
+  Widget build(BuildContext context) => ListTile(
+    leading: Icon(
+      repository.locks.accessible(item)
+          ? CupertinoIcons.book
+          : Icons.lock_outline,
+    ),
+    title: Text(catalogTitle(context, repository, item)),
+    trailing: ContentLockButton(repository: repository, item: item),
+    onTap: () async {
+      if (!repository.locks.accessible(item) &&
+          (!await unlockItem(context, repository, item) || !context.mounted)) {
+        return;
+      }
+      Navigator.push(
+        context,
+        MaterialPageRoute<void>(
+          builder: (_) => ContentGate(
+            repository: repository,
+            item: item,
+            child: Scaffold(
+              appBar: AppBar(
+                title: Text(item.title),
+                actions: [
+                  ContentLockButton(repository: repository, item: item),
+                ],
+              ),
+              body: CatalogPageView(
+                repository: repository,
+                preferenceScope: 'library:${item.id}',
+                kind: repository.supportsSeries ? 'series' : 'books',
+                condition: {
+                  'libraryId': {'operator': 'is', 'value': item.id},
+                },
+              ),
+            ),
+          ),
+        ),
+      );
+    },
   );
 }
 

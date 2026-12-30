@@ -30,6 +30,7 @@ class _DeviceLockGateState extends State<DeviceLockGate>
   bool _autoAttempted = false;
   void _protect() {
     final wanted =
+        widget.lock.store.contentPrivacy.sensitive ||
         widget.lock.enabled ||
         widget.privacyProtection ||
         widget.requireAuthentication;
@@ -47,6 +48,7 @@ class _DeviceLockGateState extends State<DeviceLockGate>
     super.initState();
     WidgetsBinding.instance.addObserver(this);
     widget.lock.addListener(_protect);
+    widget.lock.store.contentPrivacy.protection.addListener(_protect);
     _protect();
     WidgetsBinding.instance.addPostFrameCallback((_) => _unlock());
   }
@@ -60,7 +62,9 @@ class _DeviceLockGateState extends State<DeviceLockGate>
     }
     if (old.lock != widget.lock) {
       old.lock.removeListener(_protect);
+      old.lock.store.contentPrivacy.protection.removeListener(_protect);
       widget.lock.addListener(_protect);
+      widget.lock.store.contentPrivacy.protection.addListener(_protect);
       _protected = null;
       _protect();
     }
@@ -83,7 +87,11 @@ class _DeviceLockGateState extends State<DeviceLockGate>
       if (!widget.lock.busy && (background || !widget.lock.locked)) {
         _autoAttempted = false;
       }
-      widget.lock.lock(required: widget.requireAuthentication);
+      widget.lock.lock(
+        required:
+            widget.requireAuthentication ||
+            widget.lock.store.contentPrivacy.sensitive,
+      );
     } else if (state == AppLifecycleState.resumed && !_autoAttempted) {
       _unlock();
     }
@@ -93,6 +101,7 @@ class _DeviceLockGateState extends State<DeviceLockGate>
   void dispose() {
     WidgetsBinding.instance.removeObserver(this);
     widget.lock.removeListener(_protect);
+    widget.lock.store.contentPrivacy.protection.removeListener(_protect);
     super.dispose();
   }
 

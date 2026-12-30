@@ -10,6 +10,7 @@ import '../../core/download_policy.dart';
 import '../../core/repository.dart';
 import '../../core/translation.dart';
 import '../../ui/common.dart';
+import '../../ui/content_lock.dart';
 import '../../ui/section_scroll_view.dart';
 import '../../ui/strings.dart';
 import 'pdf_reader_settings.dart';
@@ -161,6 +162,16 @@ class _SettingsIndex extends StatelessWidget {
             CupertinoIcons.square_grid_2x2,
             Colors.purple,
             BrowseSettingsPage(preferences: repository.browse),
+          ),
+          _link(
+            context,
+            'Protected content',
+            CupertinoIcons.lock,
+            Colors.indigo,
+            ContentLockSettings(
+              repository: repository,
+              local: app.localLibrary,
+            ),
           ),
           _link(
             context,
@@ -1108,79 +1119,98 @@ class _LibraryManagementState extends State<LibraryManagement> {
     body: AsyncPanel<dynamic>(
       key: ValueKey(_revision),
       load: () => widget.repository.get('/api/v1/libraries'),
-      builder: (context, data) => ListView(
-        children: [
-          for (final value in data as List)
-            ListTile(
-              leading: const Icon(CupertinoIcons.book),
-              title: Text(text(object(value)['name'])),
-              subtitle: Text(text(object(value)['root'])),
-              onTap: () => _edit(object(value)),
-              trailing: PopupMenuButton<String>(
-                onSelected: (action) async {
-                  if (action == 'upload') {
-                    await _upload(text(object(value)['id']));
-                    return;
-                  }
-                  if (action == 'edit') {
-                    await _edit(object(value));
-                    return;
-                  }
-                  if (!await confirm(
-                    context,
-                    'Library Management',
-                    action == 'delete'
-                        ? 'Remove this library and its catalog from the server? Files on disk are kept.'
-                        : action == 'empty-trash'
-                        ? 'Permanently remove unavailable books and their metadata from the catalog?'
-                        : 'Run this action on the selected library?',
-                  )) {
-                    return;
-                  }
-                  try {
-                    await widget.repository.api.request(
-                      '/api/v1/libraries/${Uri.encodeComponent(object(value)['id'])}${action == 'delete' ? '' : '/${action == 'deep-scan' ? 'scan' : action}'}',
-                      method: action == 'delete' ? 'DELETE' : 'POST',
-                      query: action == 'deep-scan' ? {'deep': true} : null,
-                    );
-                    widget.repository.refreshContent();
-                    if (mounted) setState(() => _revision++);
-                    if (context.mounted) {
-                      ScaffoldMessenger.of(context).showSnackBar(
-                        SnackBar(
-                          content: Text(
-                            tr(
-                              context,
-                              action == 'delete' ? 'Deleted' : 'Task queued',
-                            ),
-                          ),
-                        ),
-                      );
-                    }
-                  } catch (e) {
-                    if (context.mounted) showError(context, e);
-                  }
-                },
-                itemBuilder: (_) => [
-                  for (final e in {
-                    if (!widget.repository.offline) 'upload': 'Add to Komga',
-                    'edit': 'Edit Library',
-                    'scan': 'Scan',
-                    'deep-scan': 'Deep Scan',
-                    'analyze': 'Analyze',
-                    'metadata/refresh': 'Refresh Metadata',
-                    'empty-trash': 'Empty Trash',
-                    'delete': 'Delete Library',
-                  }.entries)
-                    PopupMenuItem(
-                      value: e.key,
-                      child: Text(tr(context, e.value)),
-                    ),
-                ],
-              ),
-            ),
-        ],
-      ).withWheelScrolling(),
+      builder: (context, data) => ListenableBuilder(
+        listenable: widget.repository.store.contentPrivacy,
+        builder: (context, _) => ListView(
+          children: [
+            for (final item
+                in (data as List)
+                    .map((value) => CatalogItem('libraries', object(value)))
+                    .where(widget.repository.locks.visible))
+              _libraryTile(context, item),
+          ],
+        ).withWheelScrolling(),
+      ),
     ),
   );
+
+  Widget _libraryTile(BuildContext context, CatalogItem item) {
+    final repository = widget.repository;
+    if (!repository.locks.accessible(item)) {
+      return ListTile(
+        leading: const Icon(Icons.lock_outline),
+        title: Text(catalogTitle(context, repository, item)),
+        onTap: () => unlockItem(context, repository, item),
+      );
+    }
+    return ListTile(
+      leading: const Icon(CupertinoIcons.book),
+      title: Text(item.title),
+      subtitle: Text(text(item.json['root'])),
+      onTap: () => _edit(item.json),
+      trailing: PopupMenuButton<String>(
+        onSelected: (action) async {
+          if (action == 'lock') {
+            await editContentLock(context, repository, item);
+            return;
+          }
+          if (action == 'upload') {
+            await _upload(item.id);
+            return;
+          }
+          if (action == 'edit') {
+            await _edit(item.json);
+            return;
+          }
+          if (!await confirm(
+            context,
+            'Library Management',
+            action == 'delete'
+                ? 'Remove this library and its catalog from the server? Files on disk are kept.'
+                : action == 'empty-trash'
+                ? 'Permanently remove unavailable books and their metadata from the catalog?'
+                : 'Run this action on the selected library?',
+          )) {
+            return;
+          }
+          try {
+            await repository.api.request(
+              '/api/v1/libraries/${Uri.encodeComponent(item.id)}${action == 'delete' ? '' : '/${action == 'deep-scan' ? 'scan' : action}'}',
+              method: action == 'delete' ? 'DELETE' : 'POST',
+              query: action == 'deep-scan' ? {'deep': true} : null,
+            );
+            repository.refreshContent();
+            if (mounted) setState(() => _revision++);
+            if (context.mounted) {
+              ScaffoldMessenger.of(context).showSnackBar(
+                SnackBar(
+                  content: Text(
+                    tr(context, action == 'delete' ? 'Deleted' : 'Task queued'),
+                  ),
+                ),
+              );
+            }
+          } catch (e) {
+            if (context.mounted) showError(context, e);
+          }
+        },
+        itemBuilder: (_) => [
+          for (final e in {
+            if (!repository.offline) 'upload': 'Add to Komga',
+            'lock': repository.locks.direct(item) == null
+                ? 'Lock content'
+                : 'Edit content lock',
+            'edit': 'Edit Library',
+            'scan': 'Scan',
+            'deep-scan': 'Deep Scan',
+            'analyze': 'Analyze',
+            'metadata/refresh': 'Refresh Metadata',
+            'empty-trash': 'Empty Trash',
+            'delete': 'Delete Library',
+          }.entries)
+            PopupMenuItem(value: e.key, child: Text(tr(context, e.value))),
+        ],
+      ),
+    );
+  }
 }

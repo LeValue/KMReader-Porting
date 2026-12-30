@@ -10,6 +10,7 @@ import '../../ui/catalog_card.dart';
 import '../../core/catalog_tools.dart';
 import '../../core/repository.dart';
 import '../../ui/common.dart';
+import '../../ui/content_lock.dart';
 import '../../ui/strings.dart';
 import 'detail_page.dart';
 import 'filter_page.dart';
@@ -60,7 +61,15 @@ Future<CatalogItem?> pickCatalogItem(
   ),
 );
 
-void openItem(BuildContext context, Repository repository, CatalogItem item) {
+Future<void> openItem(
+  BuildContext context,
+  Repository repository,
+  CatalogItem item,
+) async {
+  if (!repository.locks.accessible(item) &&
+      (!await unlockItem(context, repository, item) || !context.mounted)) {
+    return;
+  }
   Navigator.of(context).push(
     MaterialPageRoute<void>(
       builder: (_) => DetailPage(repository: repository, item: item),
@@ -279,6 +288,36 @@ class _CatalogPageViewState extends State<CatalogPageView> {
     ],
   ]);
 
+  void _privacyChanged() {
+    setState(() {
+      _selection.removeWhere(
+        (_, item) => !widget.repository.locks.accessible(item),
+      );
+    });
+    _fillFilteredPage();
+  }
+
+  // A full server page may disappear. Continue until the user can scroll
+  // to request more, without changing server page numbers or totals.
+  void _fillFilteredPage() {
+    if (_last ||
+        _error != null ||
+        widget.repository.locks.rules.isEmpty ||
+        _items.every(widget.repository.locks.visible)) {
+      return;
+    }
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (mounted &&
+          !_last &&
+          !_busy &&
+          _error == null &&
+          _scroll.hasClients &&
+          _scroll.position.extentAfter < 600) {
+        _load();
+      }
+    });
+  }
+
   void _repositoryChanged() {
     if (!mounted) return;
     final offline = widget.repository.offline;
@@ -320,6 +359,7 @@ class _CatalogPageViewState extends State<CatalogPageView> {
     _progressRevision = widget.repository.progressRevision;
     _offline = widget.repository.offline;
     widget.repository.catalogChanges.addListener(_repositoryChanged);
+    widget.repository.store.contentPrivacy.addListener(_privacyChanged);
     _restorePreferences();
     _query = widget.initialSearch ?? '';
     _search.text = _query;
@@ -344,21 +384,25 @@ class _CatalogPageViewState extends State<CatalogPageView> {
       _ignoresSearchFilters =
           widget.repository.browse[BrowseOption.ignoreSearchFilters];
       old.repository.catalogChanges.removeListener(_repositoryChanged);
+      old.repository.store.contentPrivacy.removeListener(_privacyChanged);
       widget.repository.catalogChanges.addListener(_repositoryChanged);
+      widget.repository.store.contentPrivacy.addListener(_privacyChanged);
       _offline = widget.repository.offline;
+      _selection.clear();
       _restorePreferences();
     }
     if (old.repository != widget.repository ||
         old.kind != widget.kind ||
         jsonEncode(old.condition) != jsonEncode(widget.condition) ||
         old.path != widget.path) {
-      _load(reset: true);
+      _load(reset: true, clear: old.repository != widget.repository);
     }
   }
 
   @override
   void dispose() {
     widget.repository.catalogChanges.removeListener(_repositoryChanged);
+    widget.repository.store.contentPrivacy.removeListener(_privacyChanged);
     widget.repository.browse.removeListener(_browseChanged);
     _generation++;
     _scroll.dispose();
@@ -433,6 +477,7 @@ class _CatalogPageViewState extends State<CatalogPageView> {
           });
         }
       });
+      _fillFilteredPage();
     } catch (e) {
       if (mounted && generation == _generation) setState(() => _error = e);
     } finally {
@@ -440,7 +485,11 @@ class _CatalogPageViewState extends State<CatalogPageView> {
     }
   }
 
-  void _choose(CatalogItem item) {
+  Future<void> _choose(CatalogItem item) async {
+    if (!widget.repository.locks.accessible(item) &&
+        (!await unlockItem(context, widget.repository, item) || !mounted)) {
+      return;
+    }
     if (widget.onItemPicked != null) {
       widget.onItemPicked!(item);
       return;
@@ -454,7 +503,11 @@ class _CatalogPageViewState extends State<CatalogPageView> {
     });
   }
 
-  void _begin(CatalogItem item) {
+  Future<void> _begin(CatalogItem item) async {
+    if (!widget.repository.locks.accessible(item) &&
+        (!await unlockItem(context, widget.repository, item) || !mounted)) {
+      return;
+    }
     if (widget.onItemPicked != null) {
       widget.onItemPicked!(item);
       return;
@@ -664,6 +717,7 @@ class _CatalogPageViewState extends State<CatalogPageView> {
           break;
         }
       }
+      found.removeWhere((_, item) => !repository.locks.accessible(item));
       setState(() => _selection.addAll(found));
     } catch (error) {
       if (mounted) showError(context, error);
@@ -678,7 +732,15 @@ class _CatalogPageViewState extends State<CatalogPageView> {
   }
 
   @override
-  Widget build(BuildContext context) => Column(
+  Widget build(BuildContext context) {
+    final locks = widget.repository.locks;
+    final visible = locks.rules.isEmpty
+        ? _items
+        : _items.where(locks.visible).toList();
+    return _catalog(context, visible);
+  }
+
+  Widget _catalog(BuildContext context, List<CatalogItem> visible) => Column(
     children: [
       if (widget.repository.offline &&
           !widget.repository.offlineMetadataComplete)
@@ -726,7 +788,10 @@ class _CatalogPageViewState extends State<CatalogPageView> {
                     } else {
                       setState(
                         () => _selection.addAll({
-                          for (final item in _items) item.id: item,
+                          for (final item in visible.where(
+                            widget.repository.locks.accessible,
+                          ))
+                            item.id: item,
                         }),
                       );
                     }
@@ -984,7 +1049,7 @@ class _CatalogPageViewState extends State<CatalogPageView> {
             slivers: [
               if (widget.header case final header?)
                 SliverToBoxAdapter(child: header),
-              if (_items.isEmpty)
+              if (visible.isEmpty)
                 SliverFillRemaining(
                   hasScrollBody: false,
                   child: _busy
@@ -1003,9 +1068,10 @@ class _CatalogPageViewState extends State<CatalogPageView> {
                 )
               else if (_list)
                 SliverList.builder(
-                  itemCount: _items.length,
+                  itemCount: visible.length,
                   itemBuilder: (context, i) {
-                    final item = _items[i];
+                    final item = visible[i];
+                    final style = widget.repository.locks.appearance(item);
                     return Material(
                       type: MaterialType.transparency,
                       child: ListTile(
@@ -1020,18 +1086,24 @@ class _CatalogPageViewState extends State<CatalogPageView> {
                           height: 56,
                           child: ClipRRect(
                             borderRadius: BorderRadius.circular(4),
-                            child: Cover(
-                              repository: widget.repository,
-                              path: item.thumbnail,
+                            child: lockedCover(
+                              Cover(
+                                key: ValueKey(item.thumbnail),
+                                repository: widget.repository,
+                                path: item.thumbnail,
+                              ),
+                              style,
                             ),
                           ),
                         ),
                         title: Text(
-                          item.title,
+                          catalogTitle(context, widget.repository, item),
                           maxLines: 2,
                           overflow: TextOverflow.ellipsis,
                         ),
-                        subtitle: Text(item.subtitle),
+                        subtitle: style?.maskTitle == true
+                            ? null
+                            : Text(item.subtitle),
                         trailing: _selecting
                             ? Checkbox(
                                 value: _selection.containsKey(item.id),
@@ -1068,15 +1140,15 @@ class _CatalogPageViewState extends State<CatalogPageView> {
                               ? .68
                               : .53,
                         ),
-                        itemCount: _items.length,
+                        itemCount: visible.length,
                         itemBuilder: (context, index) => Stack(
                           fit: StackFit.expand,
                           children: [
                             BookCard(
                               repository: widget.repository,
-                              item: _items[index],
-                              onTap: () => _choose(_items[index]),
-                              onLongPress: () => _begin(_items[index]),
+                              item: visible[index],
+                              onTap: () => _choose(visible[index]),
+                              onLongPress: () => _begin(visible[index]),
                             ),
                             if (_selecting)
                               Positioned(
@@ -1087,9 +1159,9 @@ class _CatalogPageViewState extends State<CatalogPageView> {
                                   shape: const CircleBorder(),
                                   child: Checkbox(
                                     value: _selection.containsKey(
-                                      _items[index].id,
+                                      visible[index].id,
                                     ),
-                                    onChanged: (_) => _choose(_items[index]),
+                                    onChanged: (_) => _choose(visible[index]),
                                   ),
                                 ),
                               ),
@@ -1099,14 +1171,14 @@ class _CatalogPageViewState extends State<CatalogPageView> {
                     },
                   ),
                 ),
-              if (_busy && _items.isNotEmpty)
+              if (_busy && visible.isNotEmpty)
                 const SliverToBoxAdapter(
                   child: Padding(
                     padding: EdgeInsets.all(24),
                     child: Center(child: CircularProgressIndicator.adaptive()),
                   ),
                 ),
-              if (_error != null && _items.isNotEmpty)
+              if (_error != null && visible.isNotEmpty)
                 SliverToBoxAdapter(
                   child: FailureView(error: _error!, retry: _load),
                 ),
@@ -1132,12 +1204,18 @@ class BookCard extends StatelessWidget {
   final VoidCallback? onTap, onLongPress;
   @override
   Widget build(BuildContext context) => ListenableBuilder(
-    listenable: repository.browse,
+    listenable: Listenable.merge([
+      repository.browse,
+      repository.store.contentPrivacy,
+    ]),
     builder: (context, _) {
+      final style = repository.locks.appearance(item);
+      if (style?.hide == true) return const SizedBox.shrink();
+      final title = catalogTitle(context, repository, item);
       final book = item.kind == 'books' ? repository.overlay(item.book) : null;
       return Semantics(
         button: true,
-        label: item.title,
+        label: title,
         child: Material(
           type: MaterialType.transparency,
           child: InkWell(
@@ -1147,17 +1225,21 @@ class BookCard extends StatelessWidget {
             child: CatalogCard(
               preferences: repository.browse,
               coverBuilder: (frame) => Cover(
+                key: ValueKey(item.thumbnail),
                 repository: repository,
                 path: item.thumbnail,
-                frameBuilder: (context, image, _, _) => frame(image),
+                frameBuilder: (context, image, _, _) =>
+                    frame(lockedCover(image, style)),
                 fit:
                     repository.browse[BrowseOption.preserveAspectRatio] &&
                         !repository.browse.overlaysText
                     ? BoxFit.contain
                     : BoxFit.cover,
               ),
-              title: item.title,
-              subtitle: book == null ? null : item.subtitle,
+              title: title,
+              subtitle: book == null || style?.maskTitle == true
+                  ? null
+                  : item.subtitle,
               detail: book == null
                   ? '${item.subtitle} ${tr(context, item.kind == 'collections' ? 'Series' : 'Books')}'
                   : book.pages > 0
