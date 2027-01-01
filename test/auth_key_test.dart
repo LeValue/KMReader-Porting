@@ -100,6 +100,35 @@ void main() {
       directory.deleteSync(recursive: true);
     });
 
+    test(
+      'changing a LAN route verifies the saved account and preserves its key',
+      () async {
+        await app.activate(profile);
+        Future<void> change(String? ip) => app.updateServer(
+          store.servers.single,
+          name: profile.name,
+          isProtected: false,
+          authenticationReason: 'Edit',
+          lanIp: ip,
+        );
+        await expectLater(change('8.8.8.8'), throwsFormatException);
+        expect(requests, isEmpty);
+        await change(' 192.168.1.50 ');
+        expect(requests.single.url.host, 'saved.invalid');
+        expect(requests.single.headers['X-API-Key'], 'saved-key');
+        expect(store.servers.single.lanIp, '192.168.1.50');
+        expect(app.repository!.profile.lanIp, '192.168.1.50');
+        expect(store.servers.single.managedKey, isTrue);
+        await change(null);
+        expect(requests, hasLength(1));
+        expect(store.servers.single.lanIp, '192.168.1.50');
+        await change('');
+        expect(requests, hasLength(2));
+        expect(store.servers.single.toJson().containsKey('lanIp'), isFalse);
+        expect(vault.values, {profile.id: 'saved-key'});
+      },
+    );
+
     test('rename preserves the key identity and works offline', () async {
       await app.activate(profile);
       await app.updateServer(
@@ -131,6 +160,7 @@ void main() {
           profile,
           name: 'Moved',
           address: 'https://moved.invalid/',
+          lanIp: '10.0.0.2',
           isProtected: false,
           authenticationReason: 'Edit server',
           secret: secret,
@@ -148,6 +178,7 @@ void main() {
         final moved = store.servers.single;
         expect(moved.id, profile.id);
         expect(moved.url, 'https://moved.invalid');
+        expect(moved.lanIp, '10.0.0.2');
         expect(moved.credentialKey, isNot(profile.credentialKey));
         expect(vault.values, {moved.credentialKey: 'replacement'});
         expect(

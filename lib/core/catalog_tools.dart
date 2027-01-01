@@ -5,6 +5,8 @@ import 'api.dart';
 import 'models.dart';
 import 'repository.dart';
 
+bool isProtectionLabel(String label) => label.startsWith('kmreader-private-');
+
 const filterLabels = <String, String>{
   'title': 'Title',
   'titleSort': 'Sort Title',
@@ -379,7 +381,11 @@ class CatalogTools {
   }) async {
     _admin();
     if (patch.isEmpty) return;
-    if (original != null) {
+    final editsSharing =
+        kind == 'series' &&
+        (patch.containsKey('sharingLabels') ||
+            patch.containsKey('sharingLabelsLock'));
+    if (original != null || editsSharing) {
       final current = object(
         object(
           await repository.api.request(
@@ -387,15 +393,37 @@ class CatalogTools {
           ),
         )['metadata'],
       );
-      for (final key in patch.keys) {
-        final before = key.endsWith('Lock')
-            ? original[key] == true
-            : original[key];
-        final now = key.endsWith('Lock') ? current[key] == true : current[key];
-        if (jsonEncode(before) != jsonEncode(now)) {
-          throw const ApiFailure(
-            'These metadata changed on another device. Reload before saving.',
-          );
+      if (editsSharing) {
+        // Reserved labels implement Komga's access checks. Keep them on
+        // single and bulk edits, including attempts to unlock this field.
+        final managed = (current['sharingLabels'] as List? ?? [])
+            .whereType<String>()
+            .where(isProtectionLabel);
+        if (managed.isNotEmpty) {
+          patch = {
+            ...patch,
+            if (patch.containsKey('sharingLabels'))
+              'sharingLabels': {
+                ...(patch['sharingLabels'] as List? ?? []),
+                ...managed,
+              }.toList(),
+            'sharingLabelsLock': true,
+          };
+        }
+      }
+      if (original != null) {
+        for (final key in patch.keys) {
+          final before = key.endsWith('Lock')
+              ? original[key] == true
+              : original[key];
+          final now = key.endsWith('Lock')
+              ? current[key] == true
+              : current[key];
+          if (jsonEncode(before) != jsonEncode(now)) {
+            throw const ApiFailure(
+              'These metadata changed on another device. Reload before saving.',
+            );
+          }
         }
       }
     }

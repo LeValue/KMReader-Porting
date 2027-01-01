@@ -4,6 +4,7 @@ import '../../core/app_controller.dart';
 import '../../core/models.dart';
 import '../../ui/common.dart';
 import '../../ui/strings.dart';
+import '../../ui/komga_lan_field.dart';
 
 class ServerEditPage extends StatefulWidget {
   const ServerEditPage({super.key, required this.app, required this.profile});
@@ -16,6 +17,7 @@ class ServerEditPage extends StatefulWidget {
 }
 
 class _ServerEditPageState extends State<ServerEditPage> {
+  late final _lanIp = TextEditingController(text: widget.profile.lanIp);
   late final _name = TextEditingController(text: widget.profile.name);
   late final _address = TextEditingController(text: widget.profile.url);
   final _secret = TextEditingController();
@@ -37,13 +39,21 @@ class _ServerEditPageState extends State<ServerEditPage> {
         name: _name.text,
         isProtected: _protected,
         address: _address.text,
+        lanIp: _lanIp.text,
         authenticationReason: tr(context, 'Authenticate to edit this server.'),
         authentication: _method,
         secret: _secret.text,
       );
       if (mounted) Navigator.of(context).pop();
     } catch (failure) {
-      if (mounted) setState(() => _error = tr(context, failure.toString()));
+      if (mounted) {
+        setState(
+          () => _error = tr(
+            context,
+            failure is FormatException ? failure.message : failure.toString(),
+          ),
+        );
+      }
     } finally {
       if (mounted) setState(() => _saving = false);
     }
@@ -53,6 +63,7 @@ class _ServerEditPageState extends State<ServerEditPage> {
   void dispose() {
     _name.dispose();
     _address.dispose();
+    _lanIp.dispose();
     _secret.dispose();
     super.dispose();
   }
@@ -84,6 +95,7 @@ class _ServerEditPageState extends State<ServerEditPage> {
               ),
               onChanged: (_) => setState(() {}),
             ),
+            KomgaLanField(controller: _lanIp, enabled: !_saving),
             const SizedBox(height: 8),
             Text(widget.profile.email),
             const SizedBox(height: 12),

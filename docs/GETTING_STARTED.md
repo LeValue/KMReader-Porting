@@ -37,6 +37,14 @@ prefix and sign in with your Komga credentials or API key. Use HTTPS when
 connecting outside a trusted network. Browse a library and download a volume
 to read offline. KMReader synchronizes progress when the server is available.
 
+If your router blocks DNS responses with private addresses, keep the HTTPS
+hostname in the server URL. Under **Server DNS**, enter the server's private
+IPv4 address without a port. KMReader connects directly to that address and
+still checks the certificate against the hostname. This applies only to
+that profile, including background downloads. Leave it empty to use system DNS.
+Away from home, a VPN must route traffic to the same address and port.
+Edit the existing profile to keep offline books when moving from HTTP to HTTPS.
+
 See [Komga library management](KOMGA_LIBRARY_MANAGEMENT.md) for administration
 and batch uploads.
 
@@ -57,11 +65,11 @@ documents. See [Kindle](KINDLE_IMPORT.md) for setup, sync and limitations.
 
 ## Protect books, series and libraries
 
-Use the lock in book or series details, next to a library in **Libraries**, or
-in a local book’s menu. Confirm with the device screen lock or Windows Hello.
+Open a book, series or library and select the lock in the top bar. For a local
+book, use its menu. Confirm with the device screen lock or Windows Hello.
 Under **Settings → Protected content**, choose whether to blur covers, hide
 titles, hide entries entirely or keep them visible and require authentication
-to open them. Turn off **Inherit visibility** to customize one lock. A book
+to open them. Turn off **Default** to customize one lock. A book
 override takes precedence over its series, then its library, then the app default.
 
 Open **Protected content** to find hidden entries, change or remove a lock, or
@@ -69,8 +77,17 @@ lock everything again. Opening a protected book unlocks its enclosing library
 and series for the session. Separately locked siblings still require authentication.
 Returning from the background while content is unlocked requires authentication.
 
-Locks are local to each profile on this device. They do not encrypt files or
-metadata, change server permissions or affect other clients.
+Device locks are scoped to this profile. They leave files, metadata and
+server permissions unchanged.
+
+For restrictions across clients, a Komga administrator can choose **Server
+protection** from a library or series lock menu. In **Settings → Server Info →
+Manage accounts**, grant each reader access to none, selected or all protected
+content within their shared libraries. An individual volume belongs to its
+series for server restrictions. Use separate reader credentials on other
+clients. Previously downloaded files and cached data can remain accessible.
+See [Komga account setup](KOMGA_LIBRARY_MANAGEMENT.md#account-e-protezione-sul-server)
+for the required companion update and recovery steps.
 
 ## Get help
 

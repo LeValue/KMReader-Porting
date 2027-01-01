@@ -25,9 +25,63 @@ class KomgaLibraryAdmin {
     }
   }
 
-  Future<Json> uploadLibraries() {
+  Future<Json> uploadLibraries({bool reconcileLegacy = false}) async {
     requireAdmin();
-    return repository.api.request('$komgaUploadPrefix/libraries').then(object);
+    final result = object(
+      await repository.api.request('$komgaUploadPrefix/libraries'),
+    );
+    final capabilities = object(result['capabilities']);
+    if (!reconcileLegacy ||
+        capabilities['enrollment'] != true ||
+        capabilities['automatic_libraries'] == true) {
+      return result;
+    }
+
+    // Older companions can validate and persist individual IDs under their
+    // authorized roots. Never offer an ID unless that validation succeeded.
+    final libraries = (result['libraries'] as List).map(object).toList();
+    final enabled = libraries.map((row) => row['id']).toSet();
+    try {
+      final catalog = await repository.api.request('/api/v1/libraries');
+      if (catalog is! List) return result;
+      for (final entry in catalog.map(object)) {
+        final id = text(entry['id']);
+        if (id.isEmpty ||
+            enabled.contains(id) ||
+            !repository.locks.accessible(CatalogItem('libraries', entry))) {
+          continue;
+        }
+        try {
+          await enrollLibrary(id);
+          libraries.add({'id': id, 'name': entry['name']});
+        } on ApiFailure {
+          // A library may be outside the configured upload locations.
+        }
+      }
+    } on ApiFailure {
+      return result;
+    }
+    libraries.sort(
+      (a, b) =>
+          text(a['name'])
+              .toLowerCase()
+              .compareTo(text(b['name']).toLowerCase()),
+    );
+    return {...result, 'libraries': libraries};
+  }
+
+  Future<void> ensureLibraryFolder(String root) async {
+    requireAdmin();
+    final result = object(
+      await repository.api.request(
+        '$komgaUploadPrefix/library-folders',
+        method: 'POST',
+        body: {'root': root},
+      ),
+    );
+    if (result['root'] != root) {
+      throw const ApiFailure('The server returned an unexpected response.');
+    }
   }
 
   String _libraryEndpoint(String library, String action) =>

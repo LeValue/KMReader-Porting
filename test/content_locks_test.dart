@@ -17,6 +17,7 @@ import 'package:kmreader/features/local/local_library_page.dart';
 import 'package:kmreader/features/offline/downloads_page.dart';
 import 'package:kmreader/ui/content_lock.dart';
 import 'package:kmreader/ui/device_lock_gate.dart';
+import 'package:kmreader/ui/shell.dart';
 import 'package:sqlite3/sqlite3.dart';
 
 import 'device_lock_test.dart' show Auth;
@@ -256,7 +257,7 @@ void main() {
       await tester.tap(find.byTooltip('Lock content'));
       await tester.pumpAndSettle();
       expect(locks.privacy.sensitive, isTrue);
-      await tap('Inherit visibility');
+      await tap('Default');
       await tap('Hide from catalogs');
       await tap('Save');
       expect(locks.visible(book), isFalse);
@@ -273,13 +274,92 @@ void main() {
       await tap('Lock all again');
       expect(locks.visible(book), isFalse);
       await tap('Unlock or edit protected content');
-      await tester.tap(find.byTooltip('Edit content lock'));
+      await tester.tap(
+        find.descendant(
+          of: find.byType(AlertDialog),
+          matching: find.byTooltip('Edit content lock'),
+        ),
+      );
       await tester.pumpAndSettle();
+      final remove = find.ancestor(
+        of: find.text('Remove lock'),
+        matching: find.bySubtype<TextButton>(),
+      );
+      expect(
+        tester.getCenter(remove).dx,
+        closeTo(tester.getCenter(find.byType(AlertDialog).last).dx, 0.5),
+      );
       await tap('Remove lock');
       await tap('Done');
       expect(locks.protected(book), isFalse);
     },
   );
+  testWidgets(
+    'library rows show status only and the detail page edits the lock',
+    (tester) async {
+      final other = CatalogItem('libraries', {
+        'id': 'public',
+        'name': 'Public shelf',
+      });
+      locks.save(library, plain);
+      late AppController app;
+      await start(
+        tester,
+        () {
+          app = AppController(
+            store: store,
+            directory: repository.directory,
+            vault: MemoryVault(),
+          );
+          return AppShell(app: app, repository: repository);
+        },
+        client: MockClient(
+          (request) async => http.Response(
+            jsonEncode(
+              request.url.path.endsWith('/libraries')
+                  ? [library.json, other.json]
+                  : {'content': [], 'last': true, 'totalElements': 0},
+            ),
+            200,
+          ),
+        ),
+      );
+      addTearDown(app.dispose);
+
+      Future<void> tap(Finder finder) async {
+        await tester.tap(finder);
+        await tester.pumpAndSettle();
+      }
+
+      await tap(find.text('Library'));
+      await tap(find.text('Libraries'));
+      Widget? indicator(CatalogItem item) => tester
+          .widget<ListTile>(find.widgetWithText(ListTile, item.title))
+          .trailing;
+      expect(indicator(other), isNull);
+      expect((indicator(library) as Icon).icon, Icons.lock_outline);
+      expect(find.byType(ContentLockButton), findsNothing);
+      await tap(find.text(other.title));
+      expect(find.byTooltip('Lock content'), findsOneWidget);
+      expect(auth.calls, 0);
+      await tester.pageBack();
+      await tester.pumpAndSettle();
+      await tap(find.text(library.title));
+      expect(auth.calls, 1);
+      expect(find.byTooltip('Edit content lock'), findsOneWidget);
+      await tester.pageBack();
+      await tester.pumpAndSettle();
+      expect((indicator(library) as Icon).icon, Icons.lock_open_outlined);
+      await tap(find.text(library.title));
+      await tap(find.byTooltip('Edit content lock'));
+      await tap(find.text('Remove lock'));
+      expect(find.byTooltip('Lock content'), findsOneWidget);
+      await tester.pageBack();
+      await tester.pumpAndSettle();
+      expect(indicator(library), isNull);
+    },
+  );
+
   testWidgets('pagination loads past a completely hidden first page', (
     tester,
   ) async {

@@ -6,6 +6,7 @@ import '../core/content_locks.dart';
 import '../core/models.dart';
 import '../core/repository.dart';
 import '../features/settings/settings_style.dart';
+import '../features/settings/komga_accounts_page.dart';
 import 'common.dart';
 import 'device_lock_gate.dart';
 import 'strings.dart';
@@ -69,6 +70,26 @@ Future<bool> _authenticate(BuildContext context, Repository repository) async {
   return ok;
 }
 
+Future<void> manageKomgaAccounts(
+  BuildContext context,
+  Repository repository,
+) async {
+  // The account editor includes library names even for hidden local items.
+  if (repository.locks.rules.isNotEmpty &&
+      !await _authenticate(context, repository)) {
+    return;
+  }
+  if (!context.mounted || repository.closed) return;
+  await repository.store.contentPrivacy.privateDialog(() async {
+    await Navigator.push(
+      context,
+      MaterialPageRoute<void>(
+        builder: (_) => KomgaAccountsPage(repository: repository),
+      ),
+    );
+  });
+}
+
 Future<bool> unlockItem(
   BuildContext context,
   Repository repository,
@@ -124,14 +145,17 @@ class ContentLockButton extends StatelessWidget {
   final Repository repository;
   final CatalogItem item;
   @override
-  Widget build(BuildContext context) {
-    final existing = repository.locks.direct(item) != null;
-    return IconButton(
-      tooltip: tr(context, existing ? 'Edit content lock' : 'Lock content'),
-      icon: Icon(existing ? Icons.lock_outline : Icons.lock_open_outlined),
-      onPressed: () => editContentLock(context, repository, item),
-    );
-  }
+  Widget build(BuildContext context) => ListenableBuilder(
+    listenable: repository.store.contentPrivacy,
+    builder: (context, _) {
+      final existing = repository.locks.direct(item) != null;
+      return IconButton(
+        tooltip: tr(context, existing ? 'Edit content lock' : 'Lock content'),
+        icon: Icon(existing ? Icons.lock_outline : Icons.lock_open_outlined),
+        onPressed: () => editContentLock(context, repository, item),
+      );
+    },
+  );
 }
 
 Future<void> editContentLock(
@@ -188,9 +212,38 @@ Future<void> _editor(
                 ),
                 if (item.kind != 'books')
                   Text(tr(dialog, 'Also protects all books inside.')),
+                if (repository.profile.admin &&
+                    repository.profile.source == 'komga' &&
+                    (item.kind == 'libraries' ||
+                        item.kind == 'series' ||
+                        item.kind == 'books' &&
+                            item.book.seriesId.isNotEmpty)) ...[
+                  ListTile(
+                    contentPadding: EdgeInsets.zero,
+                    leading: const Icon(Icons.admin_panel_settings_outlined),
+                    title: Text(tr(dialog, 'Server protection')),
+                    subtitle: Text(
+                      tr(
+                        dialog,
+                        item.kind == 'books'
+                            ? 'Entire series on all clients'
+                            : 'All clients',
+                      ),
+                    ),
+                    trailing: const Icon(Icons.chevron_right),
+                    onTap: repository.offline
+                        ? null
+                        : () => Navigator.pop(dialog, 'server'),
+                  ),
+                  const Divider(),
+                  Text(
+                    tr(dialog, 'On this device'),
+                    style: Theme.of(dialog).textTheme.titleSmall,
+                  ),
+                ],
                 SwitchListTile.adaptive(
                   contentPadding: EdgeInsets.zero,
-                  title: Text(tr(dialog, 'Inherit visibility')),
+                  title: Text(tr(dialog, 'Default')),
                   value: inherit,
                   onChanged: (value) => update(() => inherit = value),
                 ),
@@ -226,10 +279,12 @@ Future<void> _editor(
                   style: Theme.of(dialog).textTheme.bodySmall,
                 ),
               if (rule != null)
-                TextButton.icon(
-                  onPressed: () => Navigator.pop(dialog, 'remove'),
-                  icon: const Icon(Icons.lock_open),
-                  label: Text(tr(dialog, 'Remove lock')),
+                Center(
+                  child: TextButton.icon(
+                    onPressed: () => Navigator.pop(dialog, 'remove'),
+                    icon: const Icon(Icons.lock_open),
+                    label: Text(tr(dialog, 'Remove lock')),
+                  ),
                 ),
             ],
           ),
@@ -248,6 +303,11 @@ Future<void> _editor(
     ),
   );
   if (action == null || repository.closed) return;
+  if (action == 'server') {
+    if (!context.mounted || item == null) return;
+    await editServerProtection(context, repository, item);
+    return;
+  }
   final appearance = LockAppearance(blur: blur, maskTitle: mask, hide: hide);
   if (item == null) {
     locks.privacy.setDefaults(appearance);
@@ -370,7 +430,7 @@ class ContentLockSettings extends StatelessWidget {
                     child: Text(
                       tr(
                         context,
-                        'Lock a book or series from its details, or a library from Libraries. More specific visibility settings take priority.',
+                        'Open a book, series or library and tap the lock. More specific visibility settings take priority.',
                       ),
                     ),
                   ),

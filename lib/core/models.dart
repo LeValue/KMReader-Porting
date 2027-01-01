@@ -71,6 +71,7 @@ class ServerProfile {
     this.source = 'komga',
     this.isProtected = false,
     this.credentialSlot,
+    this.lanIp,
   });
   final String id, name, url, email;
   final Authentication authentication;
@@ -81,6 +82,7 @@ class ServerProfile {
   final String source;
   final bool isProtected;
   final String? credentialSlot;
+  final String? lanIp;
   String get credentialKey => credentialSlot ?? id;
   bool get isKindle => source == 'kindle';
   factory ServerProfile.fromJson(Json j) => ServerProfile(
@@ -96,6 +98,7 @@ class ServerProfile {
     source: j['source'] == 'kindle' ? 'kindle' : 'komga',
     isProtected: j['protected'] == true,
     credentialSlot: j['credentialSlot'] as String?,
+    lanIp: j['lanIp'] as String?,
   );
   Json toJson() => {
     'id': id,
@@ -110,6 +113,7 @@ class ServerProfile {
     if (isKindle) 'source': source,
     if (isProtected) 'protected': true,
     if (credentialSlot != null) 'credentialSlot': credentialSlot,
+    if (lanIp != null) 'lanIp': lanIp,
   };
   static String identity(Uri url, String userId) =>
       sha256.convert(utf8.encode('$url\n$userId')).toString();

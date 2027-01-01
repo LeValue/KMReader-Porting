@@ -12,6 +12,7 @@ import 'package:sqlite3/sqlite3.dart';
 export 'credentials.dart';
 
 import 'api.dart';
+import 'komga_lan.dart';
 import 'local_library.dart';
 import 'local_folders.dart';
 import 'kindle/client.dart';
@@ -59,10 +60,20 @@ class AppController extends ChangeNotifier {
     Future<void> Function(KindleSession),
   )?
   kindleClientFactory;
-  KomgaApi _api(Uri base, Authentication authentication, String credential) {
+  KomgaApi _api(
+    Uri base,
+    Authentication authentication,
+    String credential, {
+    String? lanIp,
+  }) {
     final api =
         apiFactory?.call(base, authentication, credential) ??
-        KomgaApi(base, authentication: authentication, credential: credential);
+        KomgaApi(
+          base,
+          authentication: authentication,
+          credential: credential,
+          lanIp: lanIp,
+        );
     api.readNetworkPreferences = () => NetworkPreferences.fromStore(store);
     return api;
   }
@@ -167,15 +178,18 @@ class AppController extends ChangeNotifier {
     required Authentication authentication,
     required String username,
     required String password,
+    String? lanIp,
     bool claim = false,
     bool autoCreateApiKey = true,
     String? authenticationReason,
   }) async {
     final base = normalizeServerUrl(address);
+    final route = normalizeLanIp(base, lanIp);
     var credential = authentication == Authentication.apiKey
         ? password.trim()
         : base64Encode(utf8.encode('$username:$password'));
-    final api = _api(base, authentication, credential)..authenticating = true;
+    final api = _api(base, authentication, credential, lanIp: route)
+      ..authenticating = true;
     String? createdKeyId;
     try {
       await api.request('/api/v1/client-settings/global/list');
@@ -228,7 +242,12 @@ class AppController extends ChangeNotifier {
           if (createdKeyId.isEmpty || secret.isEmpty) {
             throw const ApiFailure('The server did not return an API key.');
           }
-          final verification = _api(base, Authentication.apiKey, secret);
+          final verification = _api(
+            base,
+            Authentication.apiKey,
+            secret,
+            lanIp: route,
+          );
           try {
             final verified = await verification.user();
             if (verified['id'] != user['id']) {
@@ -272,6 +291,7 @@ class AppController extends ChangeNotifier {
         admin: (user['roles'] as List? ?? []).contains('ADMIN'),
         isProtected: previous?.isProtected ?? false,
         credentialSlot: previous?.credentialSlot,
+        lanIp: route,
       );
       await vault.write(profile.credentialKey, credential);
       store.saveServer(profile);
@@ -339,6 +359,7 @@ class AppController extends ChangeNotifier {
         Uri.parse(profile.url),
         Authentication.password,
         credential,
+        lanIp: profile.lanIp,
       );
       var applied = false;
       try {
@@ -355,7 +376,8 @@ class AppController extends ChangeNotifier {
     if (saved == null ||
         saved.authentication != Authentication.password ||
         saved.credentialKey != profile.credentialKey ||
-        saved.url != profile.url) {
+        saved.url != profile.url ||
+        saved.lanIp != profile.lanIp) {
       return;
     }
     try {
@@ -416,6 +438,7 @@ class AppController extends ChangeNotifier {
     required bool isProtected,
     required String authenticationReason,
     String? address,
+    String? lanIp,
     Authentication? authentication,
     String? secret,
   }) async {
@@ -432,6 +455,8 @@ class AppController extends ChangeNotifier {
     final originalBase = Uri.parse(profile.url);
     final base = address == null ? originalBase : normalizeServerUrl(address);
     final moved = base != originalBase;
+    final route = normalizeLanIp(base, lanIp ?? (moved ? null : profile.lanIp));
+    final routeChanged = route != profile.lanIp;
     final replace = secret != null && secret.isNotEmpty;
     if (moved && !replace) {
       throw const ApiFailure('Enter credentials for the new server address.');
@@ -444,19 +469,22 @@ class AppController extends ChangeNotifier {
     if (profile.isProtected || isProtected) {
       await _requireDeviceAccess(authenticationReason);
     }
-    final oldCredential = replace
+    final oldCredential = replace || routeChanged
         ? await vault.read(profile.credentialKey)
         : null;
     String? credential;
     var admin = profile.admin;
     var email = profile.email;
     var userId = profile.userId;
-    if (replace) {
-      final proposed = method == Authentication.apiKey
+    if (replace || routeChanged) {
+      final proposed = !replace
+          ? oldCredential ?? ''
+          : method == Authentication.apiKey
           ? secret.trim()
           : base64Encode(utf8.encode('${profile.email}:$secret'));
       if (proposed.isEmpty) throw const ApiFailure('Enter valid credentials.');
-      final api = _api(base, method, proposed)..authenticating = true;
+      final api = _api(base, method, proposed, lanIp: route)
+        ..authenticating = true;
       try {
         final user = await api.user();
         final id = text(user['id']);
@@ -496,6 +524,7 @@ class AppController extends ChangeNotifier {
       userId: userId,
       isProtected: isProtected,
       credentialSlot: newSlot,
+      lanIp: route,
     );
     if (jsonEncode(_savedServer(profile.id).toJson()) !=
         jsonEncode(profile.toJson())) {
@@ -611,7 +640,12 @@ class AppController extends ChangeNotifier {
     } else {
       repository = Repository(
         profile: profile,
-        api: _api(Uri.parse(profile.url), profile.authentication, credential),
+        api: _api(
+          Uri.parse(profile.url),
+          profile.authentication,
+          credential,
+          lanIp: profile.lanIp,
+        ),
         store: store,
         directory: directory,
       );

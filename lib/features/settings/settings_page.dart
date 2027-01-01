@@ -642,6 +642,16 @@ class _SettingsSection extends StatelessWidget {
                   if (repository.profile.admin &&
                       repository.profile.source == 'komga')
                     ListTile(
+                      leading: const Icon(Icons.manage_accounts_outlined),
+                      title: Text(tr(context, 'Manage accounts')),
+                      subtitle: Text(tr(context, 'Server protection')),
+                      onTap: repository.offline
+                          ? null
+                          : () => manageKomgaAccounts(context, repository),
+                    ),
+                  if (repository.profile.admin &&
+                      repository.profile.source == 'komga')
+                    ListTile(
                       leading: const Icon(Icons.upload_file),
                       title: Text(tr(context, 'Add to Komga')),
                       onTap: () => Navigator.push(
@@ -1150,10 +1160,6 @@ class _LibraryManagementState extends State<LibraryManagement> {
       onTap: () => _edit(item.json),
       trailing: PopupMenuButton<String>(
         onSelected: (action) async {
-          if (action == 'lock') {
-            await editContentLock(context, repository, item);
-            return;
-          }
           if (action == 'upload') {
             await _upload(item.id);
             return;
@@ -1197,9 +1203,6 @@ class _LibraryManagementState extends State<LibraryManagement> {
         itemBuilder: (_) => [
           for (final e in {
             if (!repository.offline) 'upload': 'Add to Komga',
-            'lock': repository.locks.direct(item) == null
-                ? 'Lock content'
-                : 'Edit content lock',
             'edit': 'Edit Library',
             'scan': 'Scan',
             'deep-scan': 'Deep Scan',

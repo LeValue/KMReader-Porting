@@ -8,6 +8,7 @@ import '../../core/app_controller.dart';
 import '../../core/models.dart';
 import '../../ui/common.dart';
 import '../../ui/strings.dart';
+import '../../ui/komga_lan_field.dart';
 import 'kindle_login_page.dart';
 import '../../ui/wheel_scroll.dart';
 
@@ -20,6 +21,7 @@ class LoginPage extends StatefulWidget {
 }
 
 class _LoginPageState extends State<LoginPage> {
+  late final _lanIp = TextEditingController(text: widget.profile?.lanIp);
   final _form = GlobalKey<FormState>();
   final _address = TextEditingController(),
       _name = TextEditingController(),
@@ -45,6 +47,7 @@ class _LoginPageState extends State<LoginPage> {
   @override
   void dispose() {
     _address.dispose();
+    _lanIp.dispose();
     _name.dispose();
     _username.dispose();
     _password.dispose();
@@ -61,6 +64,7 @@ class _LoginPageState extends State<LoginPage> {
     try {
       await widget.app.login(
         address: _address.text,
+        lanIp: _lanIp.text,
         name: _name.text,
         authentication: _auth,
         username: _username.text,
@@ -72,7 +76,14 @@ class _LoginPageState extends State<LoginPage> {
       widget.app.store.setSetting('autoCreateApiKey', _autoKey);
       if (mounted) Navigator.of(context).popUntil((route) => route.isFirst);
     } catch (e) {
-      if (mounted) setState(() => _error = e.toString());
+      if (mounted) {
+        setState(
+          () => _error = tr(
+            context,
+            e is FormatException ? e.message : e.toString(),
+          ),
+        );
+      }
     } finally {
       if (mounted) setState(() => _busy = false);
     }
@@ -121,6 +132,7 @@ class _LoginPageState extends State<LoginPage> {
                         }
                       },
                     ),
+                    KomgaLanField(controller: _lanIp, enabled: !_busy),
                     const SizedBox(height: 14),
                     TextFormField(
                       controller: _name,

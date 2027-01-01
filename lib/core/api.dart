@@ -7,6 +7,7 @@ import 'package:http/http.dart' as http;
 import 'package:flutter/foundation.dart' show compute;
 
 import 'models.dart';
+import 'komga_lan.dart';
 import 'app_version.dart';
 import 'network_preferences.dart';
 import 'client_log.dart';
@@ -34,7 +35,10 @@ class KomgaApi {
     required this.authentication,
     required this._credential,
     http.Client? client,
-  }) : _client = client ?? http.Client();
+    String? lanIp,
+  }) : _client =
+           client ??
+           (lanIp == null ? http.Client() : komgaLanClient(base, lanIp));
   final Uri base;
   final Authentication authentication;
   final String _credential;
@@ -151,6 +155,11 @@ class KomgaApi {
         );
       }
       return response;
+    } on HandshakeException {
+      throw ApiFailure(
+        'HTTPS verification failed. Check the server name and certificate.',
+        path: path,
+      );
     } on http.RequestAbortedException {
       throw const ApiFailure('Download cancelled.');
     } on TimeoutException {
@@ -261,6 +270,11 @@ class KomgaApi {
         );
       }
       return value;
+    } on HandshakeException {
+      throw ApiFailure(
+        'HTTPS verification failed. Check the server name and certificate.',
+        path: path,
+      );
     } on http.RequestAbortedException {
       throw const ApiFailure(
         'Upload interrupted. Check its status before retrying.',

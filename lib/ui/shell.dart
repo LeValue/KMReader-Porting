@@ -596,13 +596,19 @@ class _LibraryTile extends StatelessWidget {
   final CatalogItem item;
   @override
   Widget build(BuildContext context) => ListTile(
-    leading: Icon(
-      repository.locks.accessible(item)
-          ? CupertinoIcons.book
-          : Icons.lock_outline,
-    ),
+    leading: const Icon(CupertinoIcons.book),
     title: Text(catalogTitle(context, repository, item)),
-    trailing: ContentLockButton(repository: repository, item: item),
+    trailing: repository.locks.direct(item) == null
+        ? null
+        : repository.locks.accessible(item)
+        ? Icon(
+            Icons.lock_open_outlined,
+            semanticLabel: tr(context, 'Protected content'),
+          )
+        : Icon(
+            Icons.lock_outline,
+            semanticLabel: tr(context, 'Locked content'),
+          ),
     onTap: () async {
       if (!repository.locks.accessible(item) &&
           (!await unlockItem(context, repository, item) || !context.mounted)) {

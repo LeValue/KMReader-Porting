@@ -16,6 +16,7 @@ import 'package:path_provider/path_provider.dart';
 
 import '../../core/annotation_colors.dart';
 import '../../core/kindle/repository.dart';
+import '../../core/local_library.dart';
 import '../../core/models.dart';
 import '../../core/external_links.dart';
 import '../../core/repository.dart';
@@ -1474,6 +1475,10 @@ class _BrowserEpubReaderState extends State<BrowserEpubReader> {
       (values[3] as num).toDouble(),
     );
     final selected = text(selection['text']);
+    final word = dictionaryWord(selected);
+    final topic = _wikiLookupAvailable && word == null
+        ? wikipediaTopic(selected)
+        : null;
     final hasRange = selection['rangeCfi'] is String && !widget.incognito;
     ({String label, IconData icon, VoidCallback invoke}) action(
       String label,
@@ -1504,12 +1509,14 @@ class _BrowserEpubReaderState extends State<BrowserEpubReader> {
               Icons.highlight_outlined,
               () => _annotate(selection),
             ),
-          if (dictionaryWord(selected) != null)
+          if (word != null)
             action(
               'Dictionary',
               Icons.menu_book_outlined,
               () => _dictionary(selected),
-            ),
+            )
+          else if (topic != null)
+            action('Wikipedia', Icons.public, () => _wikipedia(topic)),
           if (hasRange)
             action(
               'Add Note',
@@ -1538,7 +1545,7 @@ class _BrowserEpubReaderState extends State<BrowserEpubReader> {
     final request = widget.repository.offline
         ? Future<List<String>>.value([])
         : lookupDictionary(word, language);
-    await showModalBottomSheet<void>(
+    final openWikipedia = await showModalBottomSheet<bool>(
       context: context,
       sheetAnimationStyle: readerSheetAnimation(context),
       showDragHandle: true,
@@ -1578,18 +1585,78 @@ class _BrowserEpubReaderState extends State<BrowserEpubReader> {
                   );
                 },
               ),
-              Align(
-                alignment: AlignmentDirectional.centerStart,
-                child: TextButton(
-                  onPressed: () => openExternalWebLink(
-                    Uri.https('$language.wiktionary.org', '/wiki/$word'),
+              Wrap(
+                spacing: 8,
+                children: [
+                  TextButton(
+                    onPressed: () => openExternalWebLink(
+                      Uri.https('$language.wiktionary.org', '/wiki/$word'),
+                    ),
+                    child: Text(tr(sheet, 'Open Wiktionary')),
                   ),
-                  child: Text(tr(sheet, 'Open Wiktionary')),
-                ),
+                  if (_wikiLookupAvailable)
+                    TextButton.icon(
+                      onPressed: () => Navigator.pop(sheet, true),
+                      icon: const Icon(Icons.public, size: 18),
+                      label: const Text('Wikipedia'),
+                    ),
+                ],
               ),
             ],
           ),
         ),
+      ),
+    );
+    if (mounted && openWikipedia == true) await _wikipedia(selection);
+  }
+
+  bool get _wikiLookupAvailable =>
+      !widget.repository.offline || widget.repository is LocalLibrary;
+
+  Future<void> _wikipedia(String topic) async {
+    final session = _session;
+    if (session == null || !_wikiLookupAvailable) return;
+    if (_sidePanelTitle == 'Wikipedia') _removeSidePanel();
+    final language = session.host.language.isEmpty
+        ? Localizations.localeOf(context).languageCode
+        : session.host.language;
+    final request = lookupWikipedia(topic, language);
+    await _showReaderPanel(
+      'Wikipedia',
+      (panel, _) => FutureBuilder(
+        future: request,
+        builder: (context, result) {
+          final article = result.data;
+          return ListView(
+            padding: const EdgeInsets.all(16),
+            children: [
+              Text(
+                article?.title ?? topic,
+                style: Theme.of(context).textTheme.titleLarge,
+              ),
+              const SizedBox(height: 12),
+              if (result.connectionState != ConnectionState.done)
+                const LinearProgressIndicator()
+              else ...[
+                Text(
+                  article?.extract ??
+                      tr(context, 'Wikipedia summary unavailable'),
+                ),
+                const SizedBox(height: 8),
+                Align(
+                  alignment: AlignmentDirectional.centerStart,
+                  child: TextButton.icon(
+                    onPressed: () => openExternalWebLink(
+                      article?.url ?? wikipediaSearchUrl(topic, language),
+                    ),
+                    icon: const Icon(Icons.open_in_new, size: 18),
+                    label: Text(tr(context, 'Open Wikipedia')),
+                  ),
+                ),
+              ],
+            ],
+          ).withWheelScrolling();
+        },
       ),
     );
   }

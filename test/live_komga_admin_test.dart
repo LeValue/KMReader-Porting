@@ -7,10 +7,12 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:image/image.dart' as image;
 import 'package:kmreader/core/api.dart';
 import 'package:kmreader/core/catalog_tools.dart';
+import 'package:kmreader/core/komga_accounts.dart';
 import 'package:kmreader/core/komga_library_admin.dart';
 import 'package:kmreader/core/models.dart';
 import 'package:kmreader/core/repository.dart';
 import 'package:kmreader/core/store.dart';
+import 'package:kmreader/features/settings/library_editor.dart';
 import 'package:sqlite3/sqlite3.dart';
 
 void main() {
@@ -48,9 +50,27 @@ void main() {
       );
       final admin = KomgaLibraryAdmin(repo);
       try {
-        final library = env['KMREADER_ADMIN_LIBRARY']!;
-        expect((await admin.uploadLibraries())['libraries'], isEmpty);
-        await admin.enrollLibrary(library);
+        final root = env['KMREADER_ADMIN_ROOT']!;
+        final service = await admin.uploadLibraries();
+        expect(service['libraries'], isEmpty);
+        expect(object(service['capabilities'])['automatic_libraries'], isTrue);
+        expect(Directory(root).existsSync(), isFalse);
+        await admin.ensureLibraryFolder(root);
+        expect(Directory(root).existsSync(), isTrue);
+        final dto = object(
+          await api.request(
+            '/api/v1/libraries',
+            method: 'POST',
+            body: {
+              ...defaultLibrary(),
+              'name': 'Synthetic uploads',
+              'root': root,
+              'scanInterval': 'DISABLED',
+              'convertToCbz': false,
+            },
+          ),
+        );
+        final library = dto['id'] as String;
         expect((await admin.uploadLibraries())['libraries'], [
           containsPair('id', library),
         ]);
@@ -65,7 +85,7 @@ void main() {
         final file = XFile(env['KMREADER_ADMIN_FIXTURE']!);
         final operation = {
           'id': 'd31831ef-6589-4d67-a434-dc32b4874e28',
-          'library': env['KMREADER_ADMIN_LIBRARY'],
+          'library': library,
           'folder': 'Publisher/New Series',
           'filename': 'Uploaded.cbz',
           'size': await file.length(),
@@ -271,6 +291,121 @@ void main() {
             isNotNull,
           );
           expect(await target.readAsBytes(), await file.readAsBytes());
+        }
+        // A separate client calls only native Komga APIs, like the original reader.
+        final accounts = KomgaAccounts(repo);
+        final readerEmail = 'reader@example.invalid';
+        final secret = env['KMREADER_ADMIN_PASSWORD']!;
+        final reader = KomgaApi(
+          Uri.parse(base),
+          authentication: Authentication.password,
+          credential: base64Encode(utf8.encode('$readerEmail:$secret')),
+        );
+        final permissions = {
+          'roles': ['USER', 'PAGE_STREAMING', 'FILE_DOWNLOAD'],
+          'allLibraries': true,
+          'libraryIds': <String>[],
+        };
+        KomgaApi? existingKey;
+        try {
+          await accounts.change(await accounts.load(), 'create', {
+            ...permissions,
+            'email': readerEmail,
+            'password': secret,
+            'grants': [],
+          });
+          final user = ((await accounts.load())['users'] as List)
+              .map(object)
+              .singleWhere((u) => u['email'] == readerEmail);
+          expect((await reader.catalog('books')).items, hasLength(2));
+          final key = object(
+            await reader.request(
+              '/api/v2/users/me/api-keys',
+              method: 'POST',
+              body: {'comment': 'Disposable reader'},
+            ),
+          );
+          existingKey = KomgaApi(
+            Uri.parse(base),
+            authentication: Authentication.apiKey,
+            credential: text(key['key']),
+          );
+          expect((await existingKey.catalog('books')).items, hasLength(2));
+          await accounts.change(await accounts.load(), 'protect', {
+            'kind': 'series',
+            'id': seriesId,
+          });
+          expect((await reader.catalog('books')).items, isEmpty);
+          final protected = await accounts.load();
+          expect(protected['pending'], isFalse);
+          final originalSeries = object(
+            (await api.request('/api/v1/series/$seriesId'))['metadata'],
+          );
+          await CatalogTools(repo).updateMetadata('series', seriesId, {
+            'sharingLabels': ['ordinary'],
+            'sharingLabelsLock': false,
+          }, original: originalSeries);
+          expect((await accounts.load())['pending'], isFalse);
+          expect((await reader.catalog('series')).items, isEmpty);
+          expect((await existingKey.catalog('books')).items, isEmpty);
+          for (final path in [
+            '/api/v1/books/${selected.id}',
+            '/api/v1/books/${selected.id}/file',
+            '/api/v1/books/${selected.id}/pages/1',
+            '/api/v1/books/${selected.id}/thumbnail',
+            '/api/v1/series/$seriesId',
+            '/api/v1/series/$seriesId/thumbnail',
+            '/kmreader-admin/v1/access',
+          ]) {
+            await expectLater(
+              reader.bytes(path),
+              throwsA(
+                isA<ApiFailure>().having(
+                  (e) => e.status,
+                  'denied $path',
+                  anyOf(403, 404),
+                ),
+              ),
+              reason: path,
+            );
+          }
+          await accounts.change(await accounts.load(), 'protect', {
+            'kind': 'libraries',
+            'id': library,
+          });
+          expect(await reader.request('/api/v1/libraries'), isEmpty);
+          await accounts.change(await accounts.load(), 'update', {
+            ...permissions,
+            'id': user['id'],
+            'grants': ['libraries:$library'],
+          });
+          expect(await reader.request('/api/v1/libraries'), hasLength(1));
+          expect((await reader.catalog('books')).items, isEmpty);
+          await accounts.change(await accounts.load(), 'update', {
+            ...permissions,
+            'id': user['id'],
+            'grants': '*',
+          });
+          expect((await reader.catalog('books')).items, hasLength(2));
+          expect((await existingKey.catalog('books')).items, hasLength(2));
+          await accounts.change(await accounts.load(), 'remove', {
+            'key': 'libraries:$library',
+          });
+          await accounts.change(await accounts.load(), 'remove', {
+            'key': 'series:$seriesId',
+          });
+          final metadata = object(
+            (await api.request('/api/v1/series/$seriesId'))['metadata'],
+          );
+          expect(metadata['sharingLabels'], ['ordinary']);
+          await accounts.password(user['id'], '${secret}changed');
+          await accounts.change(await accounts.load(), 'delete', {
+            'id': user['id'],
+          });
+          expect((await accounts.load())['users'], hasLength(1));
+        } finally {
+          existingKey?.close();
+          reader.close();
         }
         final duplicate = {
           ...operation,

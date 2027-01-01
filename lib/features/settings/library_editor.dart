@@ -1,4 +1,3 @@
-import 'dart:async';
 import 'dart:convert';
 
 import 'package:flutter/cupertino.dart';
@@ -11,6 +10,7 @@ import '../../core/repository.dart';
 import '../../ui/common.dart';
 import '../../ui/strings.dart';
 import '../../ui/wheel_scroll.dart';
+import 'komga_name_dialog.dart';
 
 const libraryFlags = {
   'scanCbx': 'Scan Comic Archives',
@@ -110,7 +110,12 @@ class _LibraryEditorState extends State<LibraryEditor> {
   late Json _values;
   late final Map<String, TextEditingController> _inputs;
   bool _busy = false, _saved = false;
-  bool _canEnroll = false, _enroll = false;
+  bool _legacyEnrollment = false, _rootEdited = false;
+  List<String> _roots = const [];
+  Future<void>? _companion;
+  bool _underRoot(String path) => _roots.any(
+    (root) => path.startsWith('$root/') && path.length > root.length + 1,
+  );
   String? _pendingEnrollment;
   String? _enrollmentError;
   late final _admin = KomgaLibraryAdmin(widget.repository);
@@ -141,21 +146,42 @@ class _LibraryEditorState extends State<LibraryEditor> {
         widget.repository.store.setting<bool>(_enrollmentKey(id)) == true) {
       _pendingEnrollment = id;
     }
-    if (id == null) unawaited(_loadCompanion());
+    if (id == null) _companion = _loadCompanion();
   }
 
   Future<void> _loadCompanion() async {
     try {
       final service = await _admin.uploadLibraries();
       if (mounted) {
-        setState(
-          () => _canEnroll =
-              object(service['capabilities'])['enrollment'] == true,
-        );
+        final capabilities = object(service['capabilities']);
+        setState(() {
+          _legacyEnrollment =
+              capabilities['enrollment'] == true &&
+              capabilities['automatic_libraries'] != true;
+          _roots = (capabilities['library_roots'] as List? ?? const [])
+              .whereType<String>()
+              .where((root) => root.startsWith('/') && root != '/')
+              .toList();
+          _suggestFolder();
+        });
       }
     } on ApiFailure {
       // The stock Komga editor is usable with or without its companion.
     }
+  }
+
+  void _suggestFolder() {
+    if (_rootEdited || _roots.length != 1) return;
+    final name = text(_values['name']).trim();
+    var path = '';
+    try {
+      KomgaLibraryAdmin.validateComponent(name);
+      path = '${_roots.single}/$name';
+    } on ApiFailure {
+      // The display name need not be a valid folder name.
+    }
+    _inputs['root']!.text = path;
+    _values['root'] = path;
   }
 
   Future<void> _register(String id) async {
@@ -204,14 +230,20 @@ class _LibraryEditorState extends State<LibraryEditor> {
           offline: true,
         );
       }
+      setState(() => _busy = true);
+      await _companion;
+      if (!mounted) return;
       final patch = libraryPatch(_values, widget.library);
       if (patch.isEmpty) {
         Navigator.pop(context);
         return;
       }
-      setState(() => _busy = true);
       final id = widget.library?['id'];
-      if (id != null) {
+      if (id == null && _underRoot(text(patch['root']))) {
+        final root = text(patch['root']).replaceFirst(RegExp(r'/+$'), '');
+        await _admin.ensureLibraryFolder(root);
+        patch['root'] = root;
+      } else if (id != null) {
         final latest = object(
           await widget.repository.api.request(
             '/api/v1/libraries/${Uri.encodeComponent(id)}',
@@ -233,7 +265,7 @@ class _LibraryEditorState extends State<LibraryEditor> {
         body: patch,
       );
       widget.repository.refreshContent();
-      if (id == null && _enroll) {
+      if (id == null && _legacyEnrollment) {
         _saved = true;
         final created = text(object(response)['id']);
         if (created.isEmpty) {
@@ -271,13 +303,17 @@ class _LibraryEditorState extends State<LibraryEditor> {
       context,
       MaterialPageRoute(
         builder: (_) => ServerFolderPicker(
+          roots: _roots,
           repository: widget.repository,
-          initial: _inputs['root']!.text,
+          initial: !_rootEdited && _roots.length == 1
+              ? _roots.single
+              : _inputs['root']!.text,
         ),
       ),
     );
     if (value == null || !mounted) return;
     setState(() {
+      _rootEdited = true;
       _values['root'] = value;
       _inputs['root']!.text = value;
     });
@@ -333,18 +369,6 @@ class _LibraryEditorState extends State<LibraryEditor> {
                 subtitle: _enrollmentError == null
                     ? null
                     : Text(_enrollmentError!),
-              )
-            else if (_canEnroll)
-              SwitchListTile.adaptive(
-                title: Text(tr(context, 'Enable uploads from KMReader')),
-                subtitle: Text(
-                  tr(
-                    context,
-                    'The library folder must be authorized in kmreader-admin.',
-                  ),
-                ),
-                value: _enroll,
-                onChanged: (value) => setState(() => _enroll = value),
               ),
             for (final key in [
               'name',
@@ -369,6 +393,15 @@ class _LibraryEditorState extends State<LibraryEditor> {
                             'Excluded Folders (one per line)',
                       }[key]!,
                     ),
+                    helperMaxLines: 5,
+                    helperText: key != 'root' || _roots.isEmpty
+                        ? null
+                        : _underRoot(text(_values['root']).trim())
+                        ? tr(
+                            context,
+                            'Missing folders are created on save. Uploads are enabled automatically.',
+                          )
+                        : '${tr(context, 'Automatic uploads in')} ${_roots.join(', ')}',
                     suffixIcon: key == 'root'
                         ? IconButton(
                             tooltip: tr(context, 'Browse'),
@@ -377,11 +410,13 @@ class _LibraryEditorState extends State<LibraryEditor> {
                           )
                         : null,
                   ),
-                  onChanged: (v) => setState(
-                    () => _values[key] = key == 'scanDirectoryExclusions'
+                  onChanged: (v) => setState(() {
+                    _values[key] = key == 'scanDirectoryExclusions'
                         ? v.split('\n')
-                        : v,
-                  ),
+                        : v;
+                    if (key == 'root') _rootEdited = true;
+                    if (key == 'name') _suggestFolder();
+                  }),
                 ),
               ),
             for (final key in ['scanInterval', 'seriesCover'])
@@ -444,9 +479,11 @@ class ServerFolderPicker extends StatefulWidget {
     super.key,
     required this.repository,
     this.initial = '',
+    this.roots = const [],
   });
   final Repository repository;
   final String initial;
+  final List<String> roots;
   @override
   State<ServerFolderPicker> createState() => _ServerFolderPickerState();
 }
@@ -469,6 +506,18 @@ class _ServerFolderPickerState extends State<ServerFolderPicker> {
           body: {'path': _path, 'showFiles': false},
         )
         .then(object);
+  }
+
+  Future<void> _newFolder() async {
+    final name = await komgaNameDialog(context, 'New folder', '');
+    if (name == null || !mounted) return;
+    try {
+      KomgaLibraryAdmin.validateComponent(name);
+      // Defer all filesystem changes until the library itself is saved.
+      Navigator.pop(context, '$_path/$name');
+    } on ApiFailure catch (error) {
+      showError(context, error);
+    }
   }
 
   void _go(String path) => setState(() {
@@ -503,6 +552,14 @@ class _ServerFolderPickerState extends State<ServerFolderPicker> {
                 _path.isEmpty ? tr(context, 'Server Folders') : _path,
               ),
             ),
+            if (widget.roots.any(
+              (root) => _path == root || _path.startsWith('$root/'),
+            ))
+              ListTile(
+                leading: const Icon(Icons.create_new_folder_outlined),
+                title: Text(tr(context, 'New folder')),
+                onTap: _newFolder,
+              ),
             if (data['parent'] != null)
               ListTile(
                 leading: const Icon(CupertinoIcons.arrow_up),

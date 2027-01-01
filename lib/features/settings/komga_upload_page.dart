@@ -12,6 +12,7 @@ import '../../core/repository.dart';
 import '../../ui/common.dart';
 import '../../ui/strings.dart';
 import '../../ui/wheel_scroll.dart';
+import 'komga_name_dialog.dart';
 
 class KomgaUploadPage extends StatefulWidget {
   const KomgaUploadPage({
@@ -64,6 +65,8 @@ class _State extends State<KomgaUploadPage> {
   bool _busy = false, _loadingFolders = false, _configured = false;
   Completer<void>? _cancel;
 
+  static const _setupHint =
+      'Update kmreader-admin and configure the shared library folder to enable automatic uploads.';
   bool get _canCreateFolder => _capabilities['folders'] == true;
   bool get _batchScan => _capabilities['batch_scan'] == true;
   String get _destination =>
@@ -128,7 +131,7 @@ class _State extends State<KomgaUploadPage> {
   Future<void> _load() async {
     setState(() => _busy = true);
     try {
-      final dto = await admin.uploadLibraries();
+      final dto = await admin.uploadLibraries(reconcileLegacy: true);
       if (!mounted) return;
       _libraries = (dto['libraries'] as List)
           .map(object)
@@ -142,14 +145,17 @@ class _State extends State<KomgaUploadPage> {
       _maxBytes = integer(dto['max_upload_bytes']);
       _configured = true;
       _message = null;
+      _library ??= widget.initialLibrary;
       if (!_libraries.any((entry) => entry['id'] == _library)) {
-        if (widget.initialLibrary != null) {
-          _message = 'This library is unavailable for uploads.';
-          _library = null;
-        } else {
-          _library = _libraries.firstOrNull?['id'] as String?;
+        final missing = text(_library).isNotEmpty;
+        _library = missing ? null : _libraries.firstOrNull?['id'] as String?;
+        if (missing || _libraries.isEmpty) {
+          _message = _capabilities['automatic_libraries'] == true
+              ? 'Check that the library folder is writable and inside an authorized location.'
+              : _setupHint;
         }
         _folder = '';
+        _folderToCreate = null;
         _manualFolder.clear();
       }
       await _loadFolders();
@@ -161,6 +167,7 @@ class _State extends State<KomgaUploadPage> {
       }
     } catch (error) {
       if (mounted) {
+        _configured = false;
         _message = error is ApiFailure && error.status == 404
             ? 'Remote upload is not configured on this server.'
             : '$error';
@@ -172,8 +179,13 @@ class _State extends State<KomgaUploadPage> {
 
   Future<void> _loadFolders({bool more = false}) async {
     final library = _library;
-    if (library == null || library.isEmpty) return;
     final request = ++_folderRevision, parent = _folder;
+    if (library == null || library.isEmpty) {
+      _folders = [];
+      _folderNext = _folderError = null;
+      _loadingFolders = false;
+      return;
+    }
     setState(() {
       _loadingFolders = true;
       _folderError = null;
@@ -215,7 +227,7 @@ class _State extends State<KomgaUploadPage> {
   Future<void> _createFolder() async {
     final library = _library;
     if (library == null || library.isEmpty) return;
-    final result = await _nameDialog('New folder', '');
+    final result = await komgaNameDialog(context, 'New folder', '');
     if (!mounted || result == null) return;
     try {
       KomgaLibraryAdmin.validateComponent(result);
@@ -278,34 +290,8 @@ class _State extends State<KomgaUploadPage> {
     }
   }
 
-  Future<String?> _nameDialog(String title, String initial) {
-    var name = initial;
-    return showDialog<String>(
-      context: context,
-      builder: (dialog) => AlertDialog(
-        title: Text(tr(dialog, title)),
-        content: TextFormField(
-          initialValue: initial,
-          autofocus: true,
-          onChanged: (v) => name = v,
-          onFieldSubmitted: (v) => Navigator.pop(dialog, v.trim()),
-        ),
-        actions: [
-          TextButton(
-            onPressed: () => Navigator.pop(dialog),
-            child: Text(tr(dialog, 'Cancel')),
-          ),
-          FilledButton(
-            onPressed: () => Navigator.pop(dialog, name.trim()),
-            child: Text(tr(dialog, 'Save')),
-          ),
-        ],
-      ),
-    );
-  }
-
   Future<void> _rename(_Upload row) async {
-    final name = await _nameDialog('Filename', row.name);
+    final name = await komgaNameDialog(context, 'Filename', row.name);
     if (!mounted || name == null || name == row.name) return;
     try {
       KomgaLibraryAdmin.validateDestination('series', name);
@@ -519,6 +505,131 @@ class _State extends State<KomgaUploadPage> {
 
   String _size(int size) => '${(size / (1024 * 1024)).toStringAsFixed(1)} MB';
 
+  Widget _folderBrowser(List<String> parts) {
+    final theme = Theme.of(context);
+    final colors = theme.colorScheme;
+    final root = tr(context, 'Library root');
+    return Container(
+      clipBehavior: Clip.antiAlias,
+      decoration: BoxDecoration(
+        border: Border.all(color: colors.outlineVariant),
+        borderRadius: BorderRadius.circular(14),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          ColoredBox(
+            color: colors.surfaceContainerHighest,
+            child: Row(
+              children: [
+                if (parts.isEmpty)
+                  const Padding(
+                    padding: EdgeInsets.all(14),
+                    child: Icon(Icons.home_outlined, size: 20),
+                  )
+                else ...[
+                  IconButton(
+                    tooltip: root,
+                    onPressed: _busy ? null : () => _openFolder(''),
+                    icon: const Icon(Icons.home_outlined, size: 20),
+                  ),
+                  Icon(
+                    Icons.chevron_right,
+                    size: 18,
+                    color: colors.onSurfaceVariant,
+                  ),
+                  const SizedBox(width: 6),
+                ],
+                Expanded(
+                  child: Tooltip(
+                    message: parts.isEmpty ? root : _folder,
+                    child: Text(
+                      parts.isEmpty ? root : parts.last,
+                      style: theme.textTheme.titleSmall,
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                    ),
+                  ),
+                ),
+                if (parts.length > 1)
+                  IconButton(
+                    tooltip: tr(context, 'Parent Folder'),
+                    onPressed: _busy
+                        ? null
+                        : () => _openFolder(
+                            parts.take(parts.length - 1).join('/'),
+                          ),
+                    icon: const Icon(Icons.arrow_upward, size: 20),
+                  )
+                else
+                  const SizedBox(width: 12),
+              ],
+            ),
+          ),
+          if (_loadingFolders) const LinearProgressIndicator(),
+          if (!_loadingFolders && _folders.isEmpty)
+            Padding(
+              padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 22),
+              child: Row(
+                mainAxisAlignment: MainAxisAlignment.center,
+                children: [
+                  Icon(
+                    Icons.folder_open_outlined,
+                    size: 20,
+                    color: colors.onSurfaceVariant,
+                  ),
+                  const SizedBox(width: 8),
+                  Flexible(
+                    child: Text(
+                      tr(context, 'No subfolders'),
+                      style: theme.textTheme.bodyMedium?.copyWith(
+                        color: colors.onSurfaceVariant,
+                      ),
+                    ),
+                  ),
+                ],
+              ),
+            ),
+          if (_folders.isNotEmpty)
+            ConstrainedBox(
+              constraints: const BoxConstraints(maxHeight: 220),
+              child: Scrollbar(
+                controller: _folderScroll,
+                child: ListView.builder(
+                  controller: _folderScroll,
+                  shrinkWrap: true,
+                  itemCount: _folders.length,
+                  itemBuilder: (context, index) {
+                    final folder = _folders[index];
+                    return ListTile(
+                      dense: true,
+                      leading: const Icon(Icons.folder_outlined),
+                      title: Text(
+                        folder,
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                      ),
+                      trailing: const Icon(Icons.chevron_right),
+                      onTap: _busy
+                          ? null
+                          : () => _openFolder([...parts, folder].join('/')),
+                    );
+                  },
+                ),
+              ),
+            ),
+          if (_folderNext != null)
+            TextButton(
+              onPressed: _busy || _loadingFolders
+                  ? null
+                  : () => _loadFolders(more: true),
+              child: Text(tr(context, 'Load more')),
+            ),
+        ],
+      ),
+    );
+  }
+
   Widget _destinationCard() {
     final parts = _folder.isEmpty ? <String>[] : _folder.split('/');
     return Card(
@@ -528,9 +639,20 @@ class _State extends State<KomgaUploadPage> {
           crossAxisAlignment: CrossAxisAlignment.stretch,
           mainAxisSize: MainAxisSize.min,
           children: [
-            Text(
-              tr(context, 'Destination'),
-              style: Theme.of(context).textTheme.titleLarge,
+            Row(
+              children: [
+                Expanded(
+                  child: Text(
+                    tr(context, 'Destination'),
+                    style: Theme.of(context).textTheme.titleLarge,
+                  ),
+                ),
+                IconButton(
+                  tooltip: tr(context, 'Refresh libraries'),
+                  icon: const Icon(Icons.refresh, size: 21),
+                  onPressed: _busy ? null : _load,
+                ),
+              ],
             ),
             const SizedBox(height: 12),
             DropdownButtonFormField<String>(
@@ -539,7 +661,19 @@ class _State extends State<KomgaUploadPage> {
                   ? _library
                   : null,
               isExpanded: true,
-              decoration: InputDecoration(labelText: tr(context, 'Library')),
+              borderRadius: BorderRadius.circular(14),
+              menuMaxHeight: 360,
+              decoration: InputDecoration(
+                helperMaxLines: 5,
+                helperText:
+                    _capabilities['enrollment'] == true ||
+                        _libraries.isEmpty ||
+                        _message != null
+                    ? null
+                    : tr(context, _setupHint),
+                prefixIcon: const Icon(Icons.menu_book_outlined, size: 20),
+                labelText: tr(context, 'Library'),
+              ),
               items: [
                 for (final entry in _libraries)
                   DropdownMenuItem(
@@ -555,6 +689,7 @@ class _State extends State<KomgaUploadPage> {
                   : (value) {
                       setState(() {
                         _library = value;
+                        _message = null;
                         _folder = '';
                         _folderToCreate = null;
                         _manualFolder.clear();
@@ -562,112 +697,66 @@ class _State extends State<KomgaUploadPage> {
                       unawaited(_loadFolders());
                     },
             ),
-            const SizedBox(height: 12),
-            if (_folderError == null) ...[
-              Text(
-                tr(context, 'Series folder'),
-                style: Theme.of(context).textTheme.labelLarge,
-              ),
-              Wrap(
-                spacing: 6,
-                children: [
-                  TextButton(
-                    onPressed: _busy ? null : () => _openFolder(''),
-                    child: Text(tr(context, 'Library root')),
+            if (_library != null) ...[
+              const SizedBox(height: 20),
+              if (_folderError == null) ...[
+                Text(
+                  tr(context, 'Series folder'),
+                  style: Theme.of(context).textTheme.titleSmall,
+                ),
+                const SizedBox(height: 10),
+                _folderBrowser(parts),
+                const SizedBox(height: 14),
+                OutlinedButton.icon(
+                  style: OutlinedButton.styleFrom(
+                    minimumSize: const Size(0, 44),
                   ),
-                  for (var i = 0; i < parts.length; i++)
-                    TextButton(
+                  icon: const Icon(Icons.create_new_folder_outlined),
+                  label: Text(tr(context, 'New folder')),
+                  onPressed: _busy || _loadingFolders || text(_library).isEmpty
+                      ? null
+                      : _createFolder,
+                ),
+                if (_folderToCreate case final String folder)
+                  ListTile(
+                    contentPadding: EdgeInsets.zero,
+                    leading: const Icon(Icons.create_new_folder_outlined),
+                    title: Text(folder),
+                    subtitle: Text(
+                      tr(
+                        context,
+                        'Folder will be created with the first upload.',
+                      ),
+                    ),
+                    trailing: IconButton(
+                      tooltip: tr(context, 'Cancel'),
+                      icon: const Icon(Icons.close),
                       onPressed: _busy
                           ? null
-                          : () => _openFolder(parts.take(i + 1).join('/')),
-                      child: Text(parts[i]),
-                    ),
-                ],
-              ),
-              if (_loadingFolders) const LinearProgressIndicator(),
-              if (!_loadingFolders && _folders.isEmpty && _library != null)
-                Text(tr(context, 'No subfolders')),
-              if (_folders.isNotEmpty)
-                ConstrainedBox(
-                  constraints: const BoxConstraints(maxHeight: 220),
-                  child: Scrollbar(
-                    controller: _folderScroll,
-                    child: ListView.builder(
-                      controller: _folderScroll,
-                      shrinkWrap: true,
-                      itemCount: _folders.length,
-                      itemBuilder: (context, index) {
-                        final folder = _folders[index];
-                        return ListTile(
-                          dense: true,
-                          leading: const Icon(Icons.folder_outlined),
-                          title: Text(
-                            folder,
-                            maxLines: 1,
-                            overflow: TextOverflow.ellipsis,
-                          ),
-                          trailing: const Icon(Icons.chevron_right),
-                          onTap: _busy
-                              ? null
-                              : () => _openFolder([...parts, folder].join('/')),
-                        );
-                      },
+                          : () => setState(() => _folderToCreate = null),
                     ),
                   ),
+              ] else ...[
+                TextField(
+                  controller: _manualFolder,
+                  enabled: !_busy,
+                  onChanged: (_) => setState(() {}),
+                  decoration: InputDecoration(
+                    labelText: tr(context, 'Series folder'),
+                  ),
                 ),
-              if (_folderNext != null)
+                const SizedBox(height: 8),
+                Text(
+                  tr(
+                    context,
+                    'Folder listing is unavailable. You can enter a relative path.',
+                  ),
+                ),
                 TextButton(
-                  onPressed: _busy || _loadingFolders
-                      ? null
-                      : () => _loadFolders(more: true),
-                  child: Text(tr(context, 'Load more')),
+                  onPressed: _busy ? null : _loadFolders,
+                  child: Text(tr(context, 'Retry')),
                 ),
-              OutlinedButton.icon(
-                icon: const Icon(Icons.create_new_folder_outlined),
-                label: Text(tr(context, 'New folder')),
-                onPressed: _busy || _loadingFolders || text(_library).isEmpty
-                    ? null
-                    : _createFolder,
-              ),
-              if (_folderToCreate case final String folder)
-                ListTile(
-                  contentPadding: EdgeInsets.zero,
-                  leading: const Icon(Icons.create_new_folder_outlined),
-                  title: Text(folder),
-                  subtitle: Text(
-                    tr(
-                      context,
-                      'Folder will be created with the first upload.',
-                    ),
-                  ),
-                  trailing: IconButton(
-                    tooltip: tr(context, 'Cancel'),
-                    icon: const Icon(Icons.close),
-                    onPressed: _busy
-                        ? null
-                        : () => setState(() => _folderToCreate = null),
-                  ),
-                ),
-            ] else ...[
-              TextField(
-                controller: _manualFolder,
-                enabled: !_busy,
-                onChanged: (_) => setState(() {}),
-                decoration: InputDecoration(
-                  labelText: tr(context, 'Series folder'),
-                ),
-              ),
-              const SizedBox(height: 8),
-              Text(
-                tr(
-                  context,
-                  'Folder listing is unavailable. You can enter a relative path.',
-                ),
-              ),
-              TextButton(
-                onPressed: _busy ? null : _loadFolders,
-                child: Text(tr(context, 'Retry')),
-              ),
+              ],
             ],
           ],
         ),
@@ -682,14 +771,26 @@ class _State extends State<KomgaUploadPage> {
         crossAxisAlignment: CrossAxisAlignment.stretch,
         mainAxisSize: MainAxisSize.min,
         children: [
-          Text(
-            tr(context, 'Files to upload'),
-            style: Theme.of(context).textTheme.titleLarge,
+          ConstrainedBox(
+            constraints: const BoxConstraints(minHeight: 48),
+            child: Align(
+              alignment: AlignmentDirectional.centerStart,
+              child: Text(
+                tr(context, 'Files to upload'),
+                style: Theme.of(context).textTheme.titleLarge,
+              ),
+            ),
           ),
           if (_maxBytes > 0)
-            Text('${tr(context, 'Maximum per file')} · ${_size(_maxBytes)}'),
+            Text(
+              '${tr(context, 'Maximum per file')} · ${_size(_maxBytes)}',
+              style: Theme.of(context).textTheme.bodyMedium?.copyWith(
+                color: Theme.of(context).colorScheme.onSurfaceVariant,
+              ),
+            ),
           const SizedBox(height: 12),
           OutlinedButton.icon(
+            style: OutlinedButton.styleFrom(minimumSize: const Size(0, 44)),
             onPressed: _busy ? null : _pick,
             icon: const Icon(Icons.upload_file),
             label: Text(tr(context, 'Choose files')),
@@ -840,16 +941,19 @@ class _State extends State<KomgaUploadPage> {
                 Row(
                   crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
-                    Expanded(child: _destinationCard()),
+                    SizedBox(
+                      width: (box.maxWidth * .36).clamp(320.0, 390.0),
+                      child: _destinationCard(),
+                    ),
                     const SizedBox(width: 12),
                     Expanded(
-                      flex: 2,
                       child: _queueCard(min(420, max(96, box.maxHeight - 165))),
                     ),
                   ],
                 )
               else ...[
                 _destinationCard(),
+                const SizedBox(height: 12),
                 _queueCard(min(300, max(96, box.maxHeight * .45))),
               ],
             ],

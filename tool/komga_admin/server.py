@@ -59,6 +59,193 @@ def publish(directory, source, destination):
     os.unlink(source, dir_fd=directory)
 
 
+class AccountAccess:
+    """Project protected libraries and series onto Komga's own reader ACLs."""
+
+    prefix = 'kmreader-private-'
+    roles = {'USER', 'ADMIN', 'FILE_DOWNLOAD', 'PAGE_STREAMING', 'KOBO_SYNC', 'KOREADER_SYNC'}
+
+    def __init__(self, app):
+        self.app = app
+        self.path = app.state / 'account-access.json'
+        self.lock = threading.Lock()
+
+    @staticmethod
+    def _sharing(user):
+        return {'all': user['sharedAllLibraries'], 'libraryIds': sorted(user['sharedLibrariesIds'])}
+
+    @staticmethod
+    def _ids(values, valid):
+        if not isinstance(values, list) or not all(isinstance(v, str) and v in valid for v in values):
+            raise Failure(400, 'Invalid access selection')
+        return sorted(set(values))
+
+    def _project(self, user, base, allowed, state, libraries):
+        rules = state['rules']
+        denied = [r for key, r in rules.items() if allowed != '*' and key not in allowed]
+        blocked = {r['id'] for r in denied if r['kind'] == 'libraries'}
+        sharing = base
+        if blocked:
+            ids = set(libraries) if base['all'] else set(base['libraryIds'])
+            sharing = {'all': False, 'libraryIds': sorted(ids - blocked)}
+        managed = {r['label'] for r in rules.values() if r['kind'] == 'series'}
+        labels = set(user['labelsExclude']) - managed - set(state.get('retired', []))
+        labels.update(r['label'] for r in denied if r['kind'] == 'series')
+        return {'sharedLibraries': sharing, 'labelsExclude': sorted(labels)}
+
+    def _snapshot(self, auth, owner, state):
+        users = self.app.request(auth, '/api/v2/users')
+        libraries = {row['id']: row['name'] for row in self.app.request(auth, '/api/v1/libraries')}
+        rules = state['rules']
+        pending = state.get('pending', False)
+        series_labels = {rule['label'] for rule in rules.values() if rule['kind'] == 'series'}
+        if series_labels and not series_labels.issubset(self.app.request(auth, '/api/v1/sharing-labels')):
+            pending = True
+        result = []
+        for user in users:
+            saved = state['accounts'].get(user['id'], {})
+            current = self._sharing(user)
+            # If another administrator edited Komga directly, respect the new
+            # scope. Never restore an older, broader selection over that edit.
+            base = saved['base'] if current == saved.get('applied') else current
+            grants = saved.get('grants', [])
+            if grants != '*':
+                grants = sorted(set(grants).intersection(rules))
+            if 'ADMIN' not in user['roles']:
+                desired = self._project(user, base, grants, state, libraries)
+                pending |= (desired['sharedLibraries'] != current or
+                            desired['labelsExclude'] != sorted(user['labelsExclude']))
+            result.append({**user, 'base': base, 'grants': grants})
+        result.sort(key=lambda u: u['email'].casefold())
+        data = dict(users=result, libraries=libraries, rules=rules, owner=owner, pending=pending)
+        data['revision'] = hashlib.sha256(json.dumps(data, sort_keys=True).encode()).hexdigest()
+        return data
+
+    def _series_label(self, auth, rule, add):
+        path = '/api/v1/series/' + rule['id']
+        try:
+            metadata = self.app.request(auth, path)['metadata']
+        except Failure as error:
+            if not add and error.status == 404:
+                return
+            raise
+        labels = set(metadata.get('sharingLabels', []))
+        if add:
+            labels.add(rule['label'])
+        else:
+            labels.discard(rule['label'])
+        locked = add or rule['wasLocked']
+        if labels != set(metadata.get('sharingLabels', [])) or locked != metadata.get('sharingLabelsLock', False):
+            self.app.request(auth, path + '/metadata', 'PATCH',
+                             {'sharingLabels': sorted(labels), 'sharingLabelsLock': locked})
+
+    def _rule(self, auth, body):
+        kind, identifier = body.get('kind'), body.get('id')
+        if kind not in ('libraries', 'series') or not isinstance(identifier, str) or not re.fullmatch(r'[\w-]{1,120}', identifier):
+            raise Failure(400, 'Invalid content identifier')
+        row = self.app.request(auth, f'/api/v1/{kind}/{identifier}')
+        rule = dict(kind=kind, id=identifier, name=row.get('metadata', {}).get('title') or row['name'])
+        if kind == 'series':
+            rule.update(libraryId=row['libraryId'], label=self.prefix + uuid.uuid4().hex,
+                        wasLocked=row['metadata'].get('sharingLabelsLock', False))
+        return rule
+
+    def _apply(self, auth, snapshot, state):
+        # Persist an incomplete operation before any multi-account changes.
+        # A retry is idempotent and the UI must not claim success until complete.
+        state['pending'] = True
+        self.app._save_json(self.path, state)
+        for user in snapshot['users']:
+            if 'ADMIN' in user['roles']:
+                continue
+            uid = user['id']
+            grants = user['grants']
+            if grants != '*':
+                grants = sorted(set(grants).intersection(state['rules']))
+            patch = self._project(user, user['base'], grants, state, snapshot['libraries'])
+            state['accounts'][uid] = dict(base=user['base'], applied=patch['sharedLibraries'], grants=grants)
+            if patch['sharedLibraries'] != self._sharing(user) or patch['labelsExclude'] != sorted(user['labelsExclude']):
+                self.app._save_json(self.path, state)
+                self.app.request(auth, '/api/v2/users/' + uid, 'PATCH', patch)
+        for rule in state['rules'].values():
+            if rule['kind'] == 'series':
+                self._series_label(auth, rule, True)
+        state.pop('retired', None)
+        state['pending'] = False
+        self.app._save_json(self.path, state)
+
+    def _save_user(self, auth, snapshot, state, body, user):
+        roles = self._ids(body.get('roles'), self.roles | set(user.get('roles', [])))
+        shared = body.get('allLibraries')
+        if type(shared) is not bool:
+            raise Failure(400, 'Specify library access')
+        base = dict(all=shared, libraryIds=[] if shared else self._ids(body.get('libraryIds'), snapshot['libraries']))
+        grants = body.get('grants')
+        if grants != '*':
+            grants = self._ids(grants, state['rules'])
+        if 'ADMIN' in roles:
+            base, grants = dict(all=True, libraryIds=[]), '*'
+        patch = self._project(user, base, grants, state, snapshot['libraries'])
+        patch['roles'] = roles
+        if 'id' in user:
+            uid = user['id']
+            self.app.request(auth, '/api/v2/users/' + uid, 'PATCH', patch)
+        else:
+            email, password = body.get('email'), body.get('password')
+            if not isinstance(email, str) or not email.strip() or not isinstance(password, str) or not password:
+                raise Failure(400, 'Email and password required')
+            created = self.app.request(auth, '/api/v2/users', 'POST',
+                                       dict(patch, email=email.strip(), password=password))
+            uid = created['id']
+        # Never persist credentials, email addresses, or complete user DTOs.
+        if 'ADMIN' in roles:
+            state['accounts'].pop(uid, None)
+        else:
+            state['accounts'][uid] = dict(base=base, applied=patch['sharedLibraries'], grants=grants)
+        self.app._save_json(self.path, state)
+
+    def manage(self, auth, owner, body=None):
+        with self.lock:
+            state = json.loads(self.path.read_text()) if self.path.exists() else {'rules': {}, 'accounts': {}}
+            snapshot = self._snapshot(auth, owner, state)
+            if body is None:
+                return snapshot
+            if body.get('revision') != snapshot['revision']:
+                raise Failure(409, 'Reload account permissions')
+            action = body.get('action')
+            if action in ('protect', 'remove', 'sync'):
+                if action == 'protect':
+                    rule = self._rule(auth, body)
+                    key = rule['kind'] + ':' + rule['id']
+                    state['rules'].setdefault(key, rule)
+                if action == 'remove':
+                    if not isinstance(body.get('key'), str):
+                        raise Failure(400, 'Invalid rule')
+                    rule = state['rules'].pop(body['key'], None)
+                    if not rule:
+                        raise Failure(409, 'Missing protection rule')
+                    if rule['kind'] == 'series':
+                        state.setdefault('retired', []).append(rule['label'])
+                        self._series_label(auth, rule, False)
+                self._apply(auth, snapshot, state)
+            elif action == 'create':
+                self._save_user(auth, snapshot, state, body, {'labelsExclude': []})
+            else:
+                uid = body.get('id')
+                user = next((u for u in snapshot['users'] if u['id'] == uid), None)
+                if not user or uid == owner:
+                    raise Failure(403, 'Cannot change this account')
+                if action == 'update':
+                    self._save_user(auth, snapshot, state, body, user)
+                elif action == 'delete':
+                    self.app.request(auth, '/api/v2/users/' + uid, 'DELETE')
+                    state['accounts'].pop(uid, None)
+                    self.app._save_json(self.path, state)
+                else:
+                    raise Failure(400, 'Invalid account operation')
+            return {'ok': True}
+
+
 class Application:
     def __init__(self, config):
         self.base = config['komga_url'].rstrip('/')
@@ -79,6 +266,7 @@ class Application:
         self.writer = threading.Lock()
         self.enrollments = self.state / 'registered-libraries.json'
         self.enrolled = json.loads(self.enrollments.read_text()) if self.enrollments.exists() else {}
+        self.access = AccountAccess(self)
         self.enrollment_lock = threading.Lock()
         self.opener = urllib.request.build_opener(NoRedirect(), urllib.request.ProxyHandler({}))
 
@@ -129,32 +317,79 @@ class Application:
             self.library(auth, identifier)
             return {'id': identifier, 'name': dto['name']}
         base, parts = self._enrollment_path(dto['root'])
-        fd = self._open_directory(base, parts)
-        try:
-            if not os.access('.', os.W_OK | os.X_OK, dir_fd=fd, effective_ids=True):
-                raise Failure(403, 'The companion cannot write to this library')
-        finally:
-            os.close(fd)
+        self._check_directory(base, parts)
         with self.enrollment_lock:
             enrolled = {**self.enrolled, identifier: dto['root']}
             self._save_json(self.enrollments, enrolled)
             self.enrolled = enrolled
         return {'id': identifier, 'name': dto['name']}
 
-    def library(self, auth, identifier):
+    def _check_directory(self, base, parts, create=False):
+        try:
+            fd = self._open_directory(base, parts, create=create)
+        except (NotADirectoryError, PermissionError) as error:
+            raise Failure(403, 'Invalid or inaccessible library folder') from error
+        try:
+            if not os.access('.', os.W_OK | os.X_OK, dir_fd=fd, effective_ids=True):
+                raise Failure(403, 'The companion cannot write to this library')
+        finally:
+            os.close(fd)
+
+    def ensure_library_folder(self, remote):
+        if not isinstance(remote, str) or not remote or str(Path(remote)) != remote:
+            raise Failure(400, 'Invalid library folder')
+        base, parts = self._enrollment_path(remote)
+        if not parts:
+            raise Failure(400, 'Choose a folder below an authorized location')
+        folder_components('/'.join(parts))
+        self._check_directory(base, parts, create=True)
+        return {'root': remote}
+
+    def _location(self, identifier, dto):
+        # Explicit and previously enrolled IDs stay pinned to their original root.
         mapping = self.libraries.get(identifier)
-        enrolled = self.enrolled.get(identifier)
-        if mapping is None and enrolled is None:
+        expected = self.enrolled.get(identifier)
+        if mapping is not None:
+            expected = mapping.get('komga_root', mapping['path'])
+        root = dto.get('root')
+        if not isinstance(root, str) or '..' in Path(root).parts:
+            raise Failure(403, 'Invalid library folder')
+        if expected is not None and os.path.normpath(root) != os.path.normpath(expected):
+            raise Failure(409, 'Configured library root does not match Komga')
+        if mapping is not None:
+            return Path(mapping['path']).resolve(strict=True), []
+        return self._enrollment_path(root)
+
+    def library(self, auth, identifier):
+        if identifier not in self.libraries and not self.enrollment_roots:
             raise Failure(403, 'Library is not enabled for uploads')
         dto = self.komga_library(auth, identifier)
-        expected = enrolled if mapping is None else mapping.get('komga_root', mapping['path'])
-        if os.path.normpath(dto['root']) != os.path.normpath(expected):
-            raise Failure(409, 'Configured library root does not match Komga')
-        if mapping is None:
-            root, parts = self._enrollment_path(expected)
-        else:
-            root, parts = Path(mapping['path']).resolve(strict=True), []
-        return dto, root, parts
+        return dto, *self._location(identifier, dto)
+
+    def destinations(self, auth):
+        # One live catalog read. Never create directories or persist grants on GET.
+        catalog = self.request(auth, '/api/v1/libraries')
+        if not isinstance(catalog, list):
+            raise Failure(502, 'Unexpected Komga response')
+        libraries = []
+        for dto in catalog:
+            if not isinstance(dto, dict) or not dto.get('id') or not dto.get('name'):
+                continue
+            try:
+                self._check_directory(*self._location(dto['id'], dto))
+            except (Failure, OSError, ValueError):
+                continue
+            libraries.append({k: dto[k] for k in ('id', 'name')})
+        libraries.sort(key=lambda library: (library['name'].casefold(), library['id']))
+        return {
+            'libraries': libraries, 'max_upload_bytes': self.maximum,
+            'capabilities': {
+                'folders': True, 'batch_scan': True,
+                'enrollment': bool(self.enrollment_roots),
+                'automatic_libraries': bool(self.enrollment_roots),
+                'library_roots': [str(prefix) for prefix, _ in self.enrollment_roots],
+            },
+        }
 
     @staticmethod
     def _open_directory(root, parts, create=False, root_fd=None):
@@ -360,7 +595,17 @@ class Application:
                 _, current_owner = self.authorize(auth)
                 if current_owner != owner:
                     raise Failure(403, 'Komga administrator required')
-                self.library(auth, record['library'])
+                # An automatically discovered library can move to another
+                # authorized location while the upload is still streaming.
+                try:
+                    current, current_fd = self.directory(auth, record)
+                except (FileNotFoundError, NotADirectoryError):
+                    raise Failure(409, 'Upload destination changed during transfer') from None
+                try:
+                    if current['root'] != dto['root'] or not os.path.sameopenfile(folder_fd, current_fd):
+                        raise Failure(409, 'Upload destination changed during transfer')
+                finally:
+                    os.close(current_fd)
                 staged = os.stat(part, dir_fd=folder_fd, follow_symlinks=False)
                 record.update(status='staged', staged_device=staged.st_dev, staged_inode=staged.st_ino)
                 self.save(identifier, record)
@@ -400,6 +645,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
         self.send_response(status)
         self.send_header('Content-Type', 'application/json')
         self.send_header('Content-Length', str(len(body)))
+        self.send_header('Cache-Control', 'no-store')
         self.send_header('Connection', 'close')
         self.end_headers()
         self.wfile.write(body)
@@ -422,22 +668,15 @@ class Handler(http.server.BaseHTTPRequestHandler):
             self.connection.settimeout(30)
             auth, owner = self.server.app.authorize(self.headers)
             url = urllib.parse.urlsplit(self.path)
+            if url.path == '/v1/access' and self.command in ('GET', 'POST'):
+                body = self.json_body() if self.command == 'POST' else None
+                self.reply(200, self.server.app.access.manage(auth, owner, body))
+                return
             if self.command == 'GET' and url.path == '/v1/libraries':
-                libraries = []
-                for identifier in self.server.app.libraries.keys() | self.server.app.enrolled.keys():
-                    try:
-                        dto, _, _ = self.server.app.library(auth, identifier)
-                    except Failure as error:
-                        if error.status in (404, 409):
-                            continue
-                        raise
-                    libraries.append({k: dto[k] for k in ('id', 'name')})
-                libraries.sort(key=lambda library: (library['name'].casefold(), library['id']))
-                self.reply(200, {
-                    'libraries': libraries, 'max_upload_bytes': self.server.app.maximum,
-                    'capabilities': {'folders': True, 'batch_scan': True,
-                                     'enrollment': bool(self.server.app.enrollment_roots)},
-                })
+                self.reply(200, self.server.app.destinations(auth))
+                return
+            if self.command == 'POST' and url.path == '/v1/library-folders':
+                self.reply(200, self.server.app.ensure_library_folder(self.json_body().get('root')))
                 return
             library_route = re.fullmatch('/v1/libraries/([^/]+)/(folders|enroll|scan)', url.path)
             if library_route:

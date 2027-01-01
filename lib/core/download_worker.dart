@@ -58,6 +58,7 @@ class DownloadWorker {
                 (current) =>
                     current.id == server &&
                     current.url == target.url &&
+                    current.lanIp == target.lanIp &&
                     current.credentialKey == target.credentialKey &&
                     current.authentication == target.authentication,
               )) ||
@@ -82,6 +83,7 @@ class DownloadWorker {
         api: KomgaApi(
           Uri.parse(saved.url),
           authentication: saved.authentication,
+          lanIp: saved.lanIp,
           credential: credential,
         ),
         store: store,

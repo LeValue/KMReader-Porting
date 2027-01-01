@@ -268,10 +268,16 @@ class _MetadataEditorState extends State<MetadataEditor> {
             spacing: 8,
             children: [
               for (final value in list)
-                InputChip(
-                  label: Text(value),
-                  onDeleted: () => _set(key, [...list]..remove(value)),
-                ),
+                if (key == 'sharingLabels' && isProtectionLabel(value))
+                  Chip(
+                    avatar: const Icon(Icons.lock_outline, size: 16),
+                    label: Text(tr(context, 'Server protection')),
+                  )
+                else
+                  InputChip(
+                    label: Text(value),
+                    onDeleted: () => _set(key, [...list]..remove(value)),
+                  ),
             ],
           ),
           TextField(

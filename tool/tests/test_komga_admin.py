@@ -26,12 +26,27 @@ class Upstream(http.server.BaseHTTPRequestHandler):
             self.send_error(401); return
         if self.path == '/api/v2/users/me':
             value = {'id': token, 'roles': ['USER'] if token == 'reader' or self.server.revoked else ['ADMIN']}
-        elif self.path == '/api/v1/libraries/lib':
+        elif self.path == '/api/v2/users':
+            value = self.server.users
+        elif self.path in ('/api/v1/libraries', '/api/v1/libraries/lib'):
             value = {'id': 'lib', 'name': 'Synthetic library', 'root': str(self.server.root), 'scanCbx': True, 'scanPdf': True, 'scanEpub': True}
+            if self.path == '/api/v1/libraries':
+                value = [value, *self.server.extra]
         else:
             self.send_error(404); return
         body = json.dumps(value).encode()
         self.send_response(200); self.send_header('Content-Length', str(len(body))); self.end_headers(); self.wfile.write(body)
+
+    def do_PATCH(self):
+        if self.path != '/api/v2/users/reader' or self.server.fail_patch:
+            self.send_error(503)
+            return
+        patch = json.loads(self.rfile.read(int(self.headers['Content-Length'])))
+        shared = patch['sharedLibraries']
+        self.server.users[1].update(sharedAllLibraries=shared['all'], sharedLibrariesIds=shared['libraryIds'],
+                                    labelsExclude=patch['labelsExclude'])
+        self.send_response(204)
+        self.end_headers()
 
     def do_POST(self):
         if self.headers.get('X-API-Key') not in ('admin', 'other'):
@@ -52,6 +67,13 @@ class UploadTest(unittest.TestCase):
         self.temp = tempfile.TemporaryDirectory(); self.root = Path(self.temp.name)
         library = self.root/'library'; library.mkdir()
         self.upstream = http.server.ThreadingHTTPServer(('127.0.0.1', 0), Upstream)
+        self.upstream.fail_patch = False
+        self.upstream.users = [
+            dict(id=uid, email=uid+'@example.invalid', roles=[role], sharedAllLibraries=True,
+                 sharedLibrariesIds=[], labelsExclude=['existing'], labelsAllow=['family'])
+            for uid, role in [('admin', 'ADMIN'), ('reader', 'USER')]
+        ]
+        self.upstream.extra = []
         self.upstream.root = library; self.upstream.scans = 0; self.upstream.fail_scan = False; self.upstream.revoked = False
         self.app = Application({'komga_url': f'http://127.0.0.1:{self.upstream.server_port}', 'state_directory': str(self.root/'state'), 'max_upload_bytes': 1024, 'libraries': {'lib': {'path': str(library)}}})
         self.server = Server(('127.0.0.1', 0), self.app)
@@ -111,6 +133,110 @@ class UploadTest(unittest.TestCase):
         self.assertEqual(self.request(route+'?parent=Alias')[0], 503)
         self.assertEqual(self.request(route+'?parent=Existing')[1]['folders'], ['Volumes'])
 
+    def test_account_admin_and_version_guards(self):
+        for token in ('reader', 'restricted'):
+            self.assertEqual(self.request('/v1/access', token=token)[0], 403)
+            self.assertEqual(self.post_json('/v1/access', {}, token=token)[0], 403)
+        snapshot = self.request('/v1/access')[1]
+        for action in ('update', 'delete'):
+            status, _ = self.post_json('/v1/access', dict(
+                action=action, revision=snapshot['revision'], id='admin'))
+            self.assertEqual(status, 403)
+        self.upstream.users[1]['labelsExclude'].append('other')
+        self.assertEqual(self.post_json('/v1/access', {
+            'action': 'delete', 'id': 'reader', 'revision': snapshot['revision'],
+        })[0], 409)
+        self.assertEqual(len(self.upstream.users), 2)
+
+    def test_access_recovery_and_native_restrictions(self):
+        self.upstream.extra = [{'id': 'second', 'name': 'Second'}]
+        user = self.upstream.users[1]
+        user.update(sharedAllLibraries=False, sharedLibrariesIds=['lib'])
+        def apply(action, **fields):
+            revision = self.request('/v1/access')[1]['revision']
+            return self.post_json('/v1/access', dict(action=action, revision=revision, **fields))[0]
+        self.upstream.fail_patch = True
+        self.assertEqual(apply('protect', kind='libraries', id='lib'), 502)
+        self.assertTrue(self.request('/v1/access')[1]['pending'])
+        self.server.app = Application({'komga_url': self.app.base, 'state_directory': str(self.root/'state')})
+        self.upstream.fail_patch = False
+        self.assertEqual(apply('sync'), 200)
+        self.assertFalse(user['sharedAllLibraries'])
+        self.assertEqual(user['sharedLibrariesIds'], [])
+        self.assertFalse(self.request('/v1/access')[1]['pending'])
+        self.assertEqual(apply('remove', key='libraries:lib'), 200)
+        self.assertFalse(user['sharedAllLibraries'])
+        self.assertEqual(user['sharedLibrariesIds'], ['lib'])
+        self.assertEqual(user['labelsExclude'], ['existing'])
+        self.assertEqual(user['labelsAllow'], ['family'])
+        self.assertNotIn('@', self.app.access.path.read_text())
+
+    def test_partial_grants_survive_restarts_and_drift_never_expands_sharing(self):
+        self.upstream.extra = [{'id': 'second', 'name': 'Second'}]
+        user = self.upstream.users[1]
+        def apply(action, **fields):
+            revision = self.request('/v1/access')[1]['revision']
+            return self.post_json('/v1/access', dict(action=action, revision=revision, **fields))[0]
+        self.assertEqual(apply('protect', kind='libraries', id='lib'), 200)
+        self.assertEqual(user['sharedLibrariesIds'], ['second'])
+        patch = dict(id='reader', roles=['USER'], allLibraries=True)
+        self.assertEqual(apply('update', **patch, grants=['libraries:missing']), 400)
+        self.assertEqual(apply('update', **patch, grants=['libraries:lib']), 200)
+        self.assertTrue(user['sharedAllLibraries'])
+        self.server.app = Application({'komga_url': self.app.base, 'state_directory': str(self.root/'state')})
+        self.assertEqual(apply('sync'), 200)
+        self.assertTrue(user['sharedAllLibraries'])
+        user.update(sharedAllLibraries=False, sharedLibrariesIds=['second'])
+        self.assertEqual(apply('remove', key='libraries:lib'), 200)
+        self.assertFalse(user['sharedAllLibraries'])
+        self.assertEqual(user['sharedLibrariesIds'], ['second'])
+
+    def test_discovery_uses_live_catalog_and_remapped_parent_without_registration(self):
+        self.server.app = Application({
+            'komga_url': self.app.base, 'state_directory': str(self.root/'state'),
+            'enrollment_roots': [{'komga_root': '/books', 'path': str(self.root/'library')}],
+        })
+        self.upstream.root = Path('/books/New')
+        self.upstream.extra = [{'id': 'outside', 'name': 'Private', 'root': '/books2/New'}]
+        dto = self.request('/v1/libraries')[1]
+        self.assertEqual(dto['libraries'], [])
+        self.assertEqual(dto['capabilities']['library_roots'], ['/books'])
+        self.assertFalse((self.root/'library/New').exists())
+        (self.root/'library/New').mkdir()
+        self.assertEqual(self.request('/v1/libraries')[1]['libraries'], [
+            {'id': 'lib', 'name': 'Synthetic library'},
+        ])
+        self.assertEqual(self.upload()[0], 200)
+        self.assertEqual((self.root/'library/New/Series/New.cbz').read_bytes(), self.data)
+        self.assertFalse(self.server.app.enrollments.exists())
+        self.upstream.root = Path('/books2/New')
+        self.assertEqual(self.request('/v1/libraries/lib/folders')[0], 403)
+        self.assertEqual(self.request('/v1/libraries')[1]['libraries'], [])
+
+    def test_library_folder_creation_is_scoped_and_repeatable(self):
+        route = '/v1/library-folders'
+        data = {'root': '/books/Publisher/New'}
+        self.assertEqual(self.post_json(route, data)[0], 403)
+        self.app.enrollment_roots = [(Path('/books'), self.root/'library')]
+        for token in ('reader', 'restricted'):
+            self.assertEqual(self.post_json(route, data, token=token)[0], 403)
+        self.assertFalse((self.root/'library/Publisher').exists())
+        for _ in range(2):
+            self.assertEqual(self.post_json(route, data), (200, data))
+        self.assertTrue((self.root/'library/Publisher/New').is_dir())
+        (self.root/'library/Alias').symlink_to(self.root)
+        for path in ('/books/../Other', '/books2/Other', '/books/Alias/Other',
+                     '/books/.hidden', '/books', 'relative', None, '/books/'+'a/'*16+'b'):
+            self.assertIn(self.post_json(route, {'root': path})[0], (400, 403))
+        self.assertFalse((self.root/'Other').exists())
+
+    def test_explicit_configuration_does_not_authorize_siblings(self):
+        self.upstream.extra = [{'id': 'other', 'name': 'Other', 'root': str(self.root)}]
+        dto = self.request('/v1/libraries')[1]
+        self.assertFalse(dto['capabilities']['automatic_libraries'])
+        self.assertEqual([item['id'] for item in dto['libraries']], ['lib'])
+        self.assertEqual(self.request('/v1/libraries/other/folders')[0], 403)
+
     def test_explicit_enrollment_persists_and_rechecks_authorized_root(self):
         library = self.upstream.root
         config = {
@@ -120,7 +246,8 @@ class UploadTest(unittest.TestCase):
         }
         self.server.app = Application(config)
         enroll = '/v1/libraries/lib/enroll'
-        self.assertEqual(self.request('/v1/libraries')[1]['libraries'], [])
+        self.assertEqual(self.request('/v1/libraries')[1]['libraries'][0]['id'], 'lib')
+        self.assertFalse(self.server.app.enrollments.exists())
         self.assertEqual(self.request(enroll, 'POST', token='reader')[0], 403)
         self.assertEqual(self.request(enroll, 'POST')[1]['id'], 'lib')
         self.server.app = Application(config)
@@ -131,7 +258,7 @@ class UploadTest(unittest.TestCase):
         self.assertEqual(self.request(enroll, 'POST')[0], 403)
         self.upstream.root = self.root/'Alias'
         self.upstream.root.symlink_to(library)
-        self.assertEqual(self.request(enroll, 'POST')[0], 503)
+        self.assertEqual(self.request(enroll, 'POST')[0], 403)
 
     def test_batch_scan_is_single_and_only_accepts_owned_receipts(self):
         ids = [str(uuid.uuid4()) for _ in range(2)]
@@ -197,6 +324,29 @@ class UploadTest(unittest.TestCase):
         self.assertFalse((self.upstream.root/'Series/New.cbz').exists())
         self.assertEqual(list((self.upstream.root/'Series').glob('*.part')), [])
         self.assertEqual(self.upload()[0], 200)
+
+    def test_discovered_library_moved_during_transfer_cannot_publish(self):
+        self.app.libraries = {}
+        self.app.enrollment_roots = [(Path('/books'), self.root)]
+        self.upstream.root = Path('/books/library')
+        (self.root/'moved/Series').mkdir(parents=True)
+        auth, owner = self.app.authorize({'X-API-Key': 'admin'})
+        upstream = self.upstream
+
+        class MovingStream(io.BytesIO):
+            def read(self, count=-1):
+                upstream.root = Path('/books/moved')
+                return super().read(count)
+
+        headers = Message()
+        headers['Content-Length'] = str(len(self.data))
+        headers['X-Content-SHA256'] = hashlib.sha256(self.data).hexdigest()
+        fields = {'library': 'lib', 'folder': 'Series', 'filename': 'New.cbz'}
+        with self.assertRaises(Failure) as result:
+            self.app.upload(self.identifier, owner, auth, fields, headers, MovingStream(self.data))
+        self.assertEqual(result.exception.status, 409)
+        for folder in ('library', 'moved'):
+            self.assertEqual(list((self.root/folder/'Series').iterdir()), [])
 
     def test_role_revoked_during_transfer_cannot_publish(self):
         auth, owner = self.app.authorize({'X-API-Key': 'admin'})

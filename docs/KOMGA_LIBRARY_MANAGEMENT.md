@@ -27,6 +27,58 @@ non riscrivono il contenuto dei file EPUB/PDF/archivio originali.
   contenuto compaia nel catalogo. Se la richiesta di scansione fallisce,
   **Scansiona libreria** la ripete senza reinviare il file.
 
+## Account e protezione sul server
+
+Questa funzione richiede il client aggiornato, `kmreader-admin` della stessa
+versione e un amministratore Komga. Per aggiornare il servizio segui la sezione
+**Aggiornamento di un servizio esistente**. Le regole di accesso non richiedono
+di abilitare percorsi di caricamento aggiuntivi.
+
+1. In **Impostazioni → Info server → Gestione account** crea un account lettore
+   per ogni persona con permessi diversi. Puoi anche modificare ruoli e permessi,
+   reimpostare la password o eliminare un altro account. L’eliminazione cancella
+   anche i progressi di lettura. Usa il profilo personale per la tua password.
+2. Scegli le librerie visibili e abilita la lettura delle pagine. Abilita il
+   download solo quando serve. Un account creato senza librerie ha un catalogo vuoto.
+3. Dal lucchetto nei dettagli di una libreria o serie scegli **Protezione sul
+   server** e conferma. Da un volume il comando interessa esplicitamente
+   **tutta la serie**. Komga supporta restrizioni a livello di serie e libreria.
+   Il blocco di un singolo volume nella serie resta locale. I blocchi locali
+   esistenti non vengono convertiti in regole condivise.
+4. In **Gestione account** apri il lettore e scegli l’accesso ai **Contenuti protetti**.
+   **Nessuno** è il valore iniziale. **Solo quelli selezionati** permette di
+   indicare le singole librerie e serie protette. **Tutti, anche quelli futuri**
+   comprende i blocchi che verranno aggiunti in seguito. Le librerie selezionate
+   al punto 2, i limiti di età e le altre restrizioni Komga continuano a valere.
+   Se una serie e la sua libreria hanno entrambe un blocco, occorrono entrambi
+   i permessi. Autorizzare una libreria rende visibili anche le sue serie prive
+   di un blocco specifico.
+5. Sul client originale accedi con l’account lettore o con una chiave API di
+   quell’account. Aggiorna il catalogo. Komga esclude i contenuti negati dalle
+   risposte e ne impedisce la lettura, senza richiedere un PIN nel client.
+   I dispositivi con le stesse credenziali condividono gli stessi permessi.
+   Le copie e i metadati già salvati sul dispositivo possono restarvi.
+   Non condividere l’account amministratore con i lettori.
+
+### Gestione delle regole
+
+Il servizio scrive i permessi nativi di Komga e usa le etichette di condivisione
+riservate `kmreader-private-…` sulle serie. Mantieni il file
+`account-access.json` nella directory di stato del servizio e includilo nel
+backup insieme al database Komga. Contiene le regole e le assegnazioni per ID.
+Le password vengono inoltrate a Komga senza essere salvate dal servizio.
+Usa HTTPS e disabilita la registrazione dei corpi delle richieste nel proxy.
+
+Crea e modifica i lettori da **Gestione account**. Se crei utenti direttamente
+in Komga, inizialmente disabilita tutte le loro librerie. Komga può concedere
+accesso a tutte le librerie per impostazione predefinita. Il servizio non
+intercetta le modifiche fatte fuori da KMReader. Dopo interventi esterni,
+aggiunte di librerie o interruzioni, controlla **Gestione account** e usa
+**Riapplica permessi**. Verifica l’accesso con l’account lettore prima di
+distribuirne le credenziali. Un aggiornamento su più account può interrompersi
+a metà. Se compare un avviso, considera i contenuti ancora accessibili finché
+l’operazione non è terminata e verificata.
+
 ## Copertine
 
 - **Gestisci su Komga → Copertine disponibili**: anteprime, selezione della
@@ -49,14 +101,14 @@ memorizza password/API key e non offre operazioni di sostituzione o shell remota
 
 Il servizio verifica ogni richiesta con l'account Komga e controlla anche un
 endpoint riservato agli amministratori, così da verificare i privilegi effettivi
-del token. Le destinazioni sono una lista configurata di librerie; il percorso
-ricevuto da Komga deve corrispondere alla configurazione. I file sono trasferiti
+del token. Il servizio legge le librerie da Komga e abilita quelle scrivibili
+nei percorsi autorizzati. Verifica di nuovo il percorso per ogni operazione. I file sono trasferiti
 in streaming, controllati con SHA256 e pubblicati atomicamente senza sovrascrivere
 un nome esistente. Cartelle/nomi con attraversamento di percorso e symlink nelle
 cartelle di destinazione vengono rifiutati. Il controllo del formato è iniziale;
 l'analisi completa resta responsabilità di Komga.
 
-## Caricamento multiplo e registrazione delle librerie
+## Caricamento multiplo e rilevamento delle librerie
 
 Apri **Aggiungi a Komga** da **Gestione libreria** o dal menu di una libreria.
 Scegli la cartella della serie, oppure creala dalla cartella aperta. Seleziona i
@@ -67,22 +119,56 @@ del servizio, KMReader elenca le cartelle tramite Komga. Una nuova cartella vien
 creata al primo caricamento e i file vengono indicizzati singolarmente. Se
 Komga non può elencare le cartelle, si può inserire il percorso relativo.
 
-Per abilitare la registrazione dal modulo **Nuova libreria**, aggiorna
-`server.py` sul server, configura le radici autorizzate e riavvia
-`kmreader-admin`. Esempio per Komga in un container:
+Con il servizio aggiornato, **Aggiungi a Komga** rileva anche le librerie già
+create da altri client. Usa **Aggiorna librerie** per ricaricare l’elenco a
+schermata aperta. In **Aggiungi libreria**, se è abilitata una sola cartella
+condivisa, KMReader propone il nome della libreria come sottocartella.
+Puoi modificare il percorso o usare **Sfoglia → Nuova cartella**. Al salvataggio
+KMReader crea le cartelle mancanti prima di inviare la libreria a Komga.
+Se Komga rifiuta il salvataggio, puoi correggere i dati e riprovare con la
+stessa cartella. Una cartella esistente viene riutilizzata e mai eliminata.
 
-```json
-"enrollment_roots": [
-  {"komga_root": "/books", "path": "/srv/komga/books"}
-]
-```
+## Aggiornamento di un servizio esistente
 
-`komga_root` è il percorso visto da Komga e `path` il corrispondente percorso
-della VM. Le cartelle devono esistere e il servizio deve poterle scrivere entro
-i suoi `ReadWritePaths`. La scelta **Abilita caricamenti da KMReader** è
-facoltativa. Le registrazioni sono salvate in `registered-libraries.json` nella
-directory di stato, con verifica della radice a ogni uso. Se la registrazione
-fallisce, riapri la libreria per ripetere la registrazione dal suo editor.
+Occorre aggiornare il servizio una sola volta per creare cartelle dal client.
+I servizi precedenti con registrazione abilitata possono già ricevere le
+librerie esistenti in automatico dal nuovo client. Quelli con soli ID fissi
+restano limitati a tali ID finché un amministratore abilita la cartella comune.
+
+1. Conserva il file `/etc/kmreader-admin/config.json` esistente. Controlla
+   `enrollment_roots` o aggiungilo se manca. Esempio per Komga in un container
+
+   ```json
+   "enrollment_roots": [
+     {"komga_root": "/data/library", "path": "/srv/komga/books"}
+   ]
+   ```
+
+   Usa il percorso comune visto da Komga in `komga_root` e la corrispondente
+   cartella reale sul server in `path`. Ad esempio, se la libreria
+   `/data/library/Comics` ha `path` uguale a `/srv/komga/books/Comics`, la coppia
+   sopra abilita le librerie sorelle. Autorizza solo cartelle dedicate ai libri.
+   Le associazioni per ID in `libraries` e le registrazioni precedenti restano
+   vincolate ai percorsi originali. Senza `enrollment_roots` il servizio
+   continua a usare soltanto le associazioni esplicite.
+2. La cartella comune deve esistere. Concedi all’utente del servizio lettura,
+   scrittura e attraversamento in questa cartella e verifica che Komga possa
+   leggere le sottocartelle. In `systemctl cat kmreader-admin` controlla
+   `ReadWritePaths` e `RequiresMountsFor`. Se indicano singole librerie,
+   aggiorna l’unità per includere il percorso comune sul server.
+3. Dalla cartella contenente il nuovo `server.py`, esegui
+
+   ```sh
+   sudo install -m 0644 server.py /opt/kmreader-admin/server.py
+   sudo systemctl daemon-reload
+   sudo systemctl restart kmreader-admin
+   sudo systemctl status kmreader-admin
+   ```
+
+4. Apri **Aggiungi a Komga**. Se una libreria manca, verifica il percorso
+   restituito da Komga, i permessi di scrittura del servizio e gli eventuali
+   blocchi locali. Il servizio non segue collegamenti simbolici nelle
+   sottocartelle e non crea cartelle durante la lettura del catalogo.
 
 ## Installazione una tantum su Debian
 
@@ -91,27 +177,23 @@ una VM, opera nella VM e non nell’host dell’hypervisor. Richiedono Python 3.
 o successivo. Non è necessario cambiare il database Komga. L’installazione
 dell’app Android/Windows non installa automaticamente questo servizio.
 
-1. Copia `tool/komga_admin/server.py` in `/opt/kmreader-admin/server.py`.
-   I file del servizio sono nel tag `v1.0.0`, senza dipendenze pip:
+1. Dalla cartella `tool/komga_admin` della stessa versione del client, installa
+   il servizio. Non richiede pacchetti pip.
 
    ```sh
    sudo install -d -m 0755 /opt/kmreader-admin /etc/kmreader-admin
-   curl --fail --location https://raw.githubusercontent.com/LeValue/KMReader-Porting/v1.0.0/tool/komga_admin/server.py -o /tmp/kmreader-admin-server.py
-   sudo install -m 0644 /tmp/kmreader-admin-server.py /opt/kmreader-admin/server.py
+   sudo install -m 0644 server.py /opt/kmreader-admin/server.py
    ```
 
-   Dallo stesso tag scarica `config.example.json` e i file nella sottocartella
-   `debian/`. Non avviare il servizio con la configurazione di esempio invariata.
 2. Crea l'utente di servizio `kmreader-admin` e usa il gruppo che può leggere
    i contenuti Komga (negli esempi `komga`). Il file unit fornito usa questi nomi;
    adattali se la tua installazione ha utenti/gruppi diversi.
 3. Copia `config.example.json` in `/etc/kmreader-admin/config.json` e modifica:
    - `komga_url`: indirizzo interno di Komga, per esempio
      `http://127.0.0.1:25600`; conserva l'eventuale prefisso `/komga`;
-   - `libraries`: ID delle librerie (visibili nell'API amministrativa
-     `/api/v1/libraries`) e cartelle reali nella VM;
-   - `komga_root`: percorso esposto da Komga. Se Komga gira in un container può
-     essere diverso da `path`, che è il corrispondente percorso nella VM;
+   - `enrollment_roots` contiene le cartelle comuni come descritto sopra.
+     Per Komga senza container, `komga_root` e `path` di solito coincidono.
+   - Lascia `libraries` vuoto, salvo associazioni esplicite per ID.
    - `max_upload_bytes`: limite per singolo file, predefinito 2 GiB.
 4. Concedi all'utente di servizio accesso in scrittura **solo** alle cartelle
    abilitate. I file nuovi hanno permessi `0640`; il servizio con UMask `0027` crea cartelle `2750`:

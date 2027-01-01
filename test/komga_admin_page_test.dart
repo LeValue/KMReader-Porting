@@ -10,7 +10,11 @@ import 'package:kmreader/core/models.dart';
 import 'package:kmreader/core/repository.dart';
 import 'package:kmreader/core/store.dart';
 import 'package:kmreader/features/catalog/komga_book_management_page.dart';
+import 'package:kmreader/features/settings/komga_accounts_page.dart';
 import 'package:kmreader/features/settings/komga_upload_page.dart';
+import 'package:kmreader/features/settings/library_editor.dart';
+import 'package:kmreader/features/settings/settings_style.dart';
+import 'package:kmreader/ui/theme.dart';
 import 'package:sqlite3/sqlite3.dart';
 
 void main() {
@@ -19,11 +23,13 @@ void main() {
   late Repository repository;
   late List<http.Request> requests;
   late bool legacy;
+  late bool automatic, enrollment, added;
   setUp(() {
     directory = Directory.systemTemp.createTempSync('komga-admin-page-');
     store = LocalStore(sqlite3.openInMemory());
     requests = [];
     legacy = false;
+    automatic = enrollment = added = false;
     final api = KomgaApi(
       Uri.parse('https://example.invalid'),
       authentication: Authentication.apiKey,
@@ -31,12 +37,69 @@ void main() {
       client: MockClient((request) async {
         requests.add(request);
         final result = switch ((request.method, request.url.path)) {
+          ('GET', '/kmreader-admin/v1/access') => {
+            'revision': 'abc',
+            'owner': 'owner',
+            'pending': false,
+            'users': [
+              {
+                'id': 'owner',
+                'email': 'owner@example.invalid',
+                'roles': ['ADMIN'],
+                'grants': [],
+              },
+              {
+                'id': 'reader',
+                'email': 'reader@example.invalid',
+                'roles': ['USER', 'PAGE_STREAMING'],
+                'base': {'all': true, 'libraryIds': []},
+                'grants': ['libraries:library'],
+              },
+            ],
+            'libraries': {'library': 'Books'},
+            'rules': {
+              'libraries:library': {
+                'kind': 'libraries',
+                'id': 'library',
+                'name': 'Books',
+              },
+              'series:series': {
+                'kind': 'series',
+                'id': 'series',
+                'name': 'Volumes',
+                'libraryId': 'library',
+              },
+            },
+          },
+          ('POST', '/kmreader-admin/v1/access') => {'ok': true},
           ('GET', '/kmreader-admin/v1/libraries') => {
             'libraries': [
               {'id': 'library', 'name': 'My library'},
+              if (added) {'id': 'new', 'name': 'New library'},
             ],
             'max_upload_bytes': 1024 * 1024,
-            if (!legacy) 'capabilities': {'folders': true},
+            if (!legacy)
+              'capabilities': {
+                'folders': true,
+                if (enrollment || automatic) 'enrollment': true,
+                if (automatic) ...{
+                  'automatic_libraries': true,
+                  'library_roots': ['/books'],
+                },
+              },
+          },
+          ('POST', '/kmreader-admin/v1/library-folders') => jsonDecode(
+            request.body,
+          ),
+          ('POST', '/api/v1/libraries') => {'id': 'new'},
+          ('GET', '/api/v1/libraries') => [
+            {'id': 'library', 'name': 'My library'},
+            {'id': 'new', 'name': 'New library'},
+            {'id': 'denied', 'name': 'Unavailable'},
+          ],
+          ('POST', '/kmreader-admin/v1/libraries/new/enroll') => {'id': 'new'},
+          ('GET', '/kmreader-admin/v1/libraries/new/folders') => {
+            'folders': [],
           },
           ('GET', '/kmreader-admin/v1/libraries/library/folders') => {
             'folders': request.url.queryParameters['parent'] == null
@@ -77,6 +140,214 @@ void main() {
     store.close();
     directory.deleteSync(recursive: true);
   });
+
+  testWidgets('admin creates a restricted reader at mobile width', (
+    tester,
+  ) async {
+    await tester.binding.setSurfaceSize(const Size(360, 740));
+    addTearDown(() => tester.binding.setSurfaceSize(null));
+    await tester.pumpWidget(
+      MaterialApp(
+        theme: appTheme(Brightness.dark),
+        home: KomgaAccountsPage(repository: repository),
+      ),
+    );
+    await tester.pumpAndSettle();
+    expect(find.text('Your account · Administrator'), findsOneWidget);
+    await tester.tap(find.byTooltip('Create account'));
+    await tester.pumpAndSettle();
+    await tester.enterText(find.byType(TextField).at(0), 'new@example.invalid');
+    await tester.enterText(find.byType(TextField).at(1), 'synthetic');
+    await tester.enterText(find.byType(TextField).at(2), 'synthetic');
+    await tester.pumpAndSettle();
+    await tester.dragUntilVisible(
+      find.text('All libraries'),
+      find.byType(ListView),
+      const Offset(0, -180),
+    );
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('All libraries'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Save'));
+    await tester.pumpAndSettle();
+    final body = jsonDecode(
+      requests.singleWhere((r) => r.method == 'POST').body,
+    );
+    expect(body['action'], 'create');
+    expect(body['allLibraries'], true);
+    expect(body['roles'], ['USER', 'PAGE_STREAMING']);
+    expect(body['grants'], isEmpty);
+    expect(body['revision'], 'abc');
+    expect(tester.takeException(), isNull);
+    await tester.pumpWidget(const SizedBox());
+  });
+
+  testWidgets('selected access edits only the chosen reader', (tester) async {
+    await tester.binding.setSurfaceSize(const Size(850, 1080));
+    addTearDown(() => tester.binding.setSurfaceSize(null));
+    await tester.pumpWidget(
+      MaterialApp(home: KomgaAccountsPage(repository: repository)),
+    );
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('reader@example.invalid'));
+    await tester.pumpAndSettle();
+    expect(find.text('Selected only'), findsOneWidget);
+    await tester.ensureVisible(find.text('Series · Volumes'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Series · Volumes'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Save'));
+    await tester.pumpAndSettle();
+    final body = jsonDecode(
+      requests.singleWhere((r) => r.method == 'POST').body,
+    );
+    expect(body['id'], 'reader');
+    expect(body['action'], 'update');
+    expect(body['grants'], ['libraries:library', 'series:series']);
+    expect(body.containsKey('password'), isFalse);
+    await tester.pumpWidget(const SizedBox());
+  });
+
+  testWidgets(
+    'unavailable target never silently selects a different destination',
+    (tester) async {
+      await tester.pumpWidget(
+        MaterialApp(
+          home: KomgaUploadPage(repository: repository, initialLibrary: 'new'),
+        ),
+      );
+      await tester.pumpAndSettle();
+      expect(find.textContaining('Update kmreader-admin'), findsOneWidget);
+      expect(requests, hasLength(1));
+      expect(find.text('Series A'), findsNothing);
+      automatic = added = true;
+      await tester.tap(find.byTooltip('Refresh libraries'));
+      await tester.pumpAndSettle();
+      expect(find.text('New library'), findsOneWidget);
+      expect(
+        requests.last.url.path,
+        '/kmreader-admin/v1/libraries/new/folders',
+      );
+      await tester.pumpWidget(const SizedBox());
+    },
+  );
+
+  testWidgets(
+    'creating a library prepares the suggested folder before the Komga POST',
+    (tester) async {
+      automatic = true;
+      await tester.pumpWidget(
+        MaterialApp(home: LibraryEditor(repository: repository)),
+      );
+      await tester.pumpAndSettle();
+      await tester.enterText(find.byType(TextField).first, 'My collection');
+      await tester.pumpAndSettle();
+      expect(find.text('/books/My collection'), findsOneWidget);
+      await tester.tap(find.text('Save'));
+      await tester.pumpAndSettle();
+      final posts = requests.where((r) => r.method == 'POST').toList();
+      expect(posts.map((r) => r.url.path), [
+        '/kmreader-admin/v1/library-folders',
+        '/api/v1/libraries',
+      ]);
+      for (final request in posts) {
+        expect(jsonDecode(request.body)['root'], '/books/My collection');
+      }
+      await tester.pumpWidget(const SizedBox());
+    },
+  );
+
+  testWidgets(
+    'choosing a new directory defers creation and preserves the custom path',
+    (tester) async {
+      automatic = true;
+      await tester.pumpWidget(
+        MaterialApp(home: LibraryEditor(repository: repository)),
+      );
+      await tester.pumpAndSettle();
+      await tester.tap(find.byTooltip('Browse'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('New folder'));
+      await tester.pumpAndSettle();
+      await tester.enterText(find.byType(TextFormField).last, 'Custom');
+      await tester.tap(find.text('Save'));
+      await tester.pumpAndSettle();
+      await tester.enterText(
+        find.byType(TextField).first,
+        'Other display name',
+      );
+      await tester.pumpAndSettle();
+      expect(find.text('/books/Custom'), findsOneWidget);
+      expect(requests.map((r) => r.url.path), [
+        '/kmreader-admin/v1/libraries',
+        '/api/v1/filesystem',
+      ]);
+      await tester.pumpWidget(const SizedBox());
+    },
+  );
+
+  testWidgets(
+    'older enrollment service accepts missing destinations before offering them',
+    (tester) async {
+      enrollment = true;
+      await tester.pumpWidget(
+        MaterialApp(
+          home: KomgaUploadPage(repository: repository, initialLibrary: 'new'),
+        ),
+      );
+      await tester.pumpAndSettle();
+      expect(
+        requests.last.url.path,
+        '/kmreader-admin/v1/libraries/new/folders',
+      );
+      expect(find.text('New library'), findsOneWidget);
+      expect(find.text('Unavailable'), findsNothing);
+      expect(requests.where((r) => r.method == 'POST').map((r) => r.url.path), [
+        '/kmreader-admin/v1/libraries/new/enroll',
+        '/kmreader-admin/v1/libraries/denied/enroll',
+      ]);
+      await tester.pumpWidget(const SizedBox());
+    },
+  );
+
+  testWidgets(
+    'compact dark destination keeps navigation, empty state and creation separate',
+    (tester) async {
+      automatic = true;
+      await tester.binding.setSurfaceSize(const Size(340, 740));
+      addTearDown(() => tester.binding.setSurfaceSize(null));
+      await tester.pumpWidget(
+        MaterialApp(
+          theme: settingsTheme(appTheme(Brightness.dark)),
+          home: KomgaUploadPage(repository: repository),
+        ),
+      );
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Series A'));
+      await tester.pumpAndSettle();
+      expect(
+        tester.getBottomLeft(find.text('No subfolders')).dy + 16,
+        lessThan(tester.getTopLeft(find.text('New folder')).dy),
+      );
+      await tester.tap(find.byTooltip('Library root'));
+      await tester.pumpAndSettle();
+      added = true;
+      await tester.tap(find.byTooltip('Refresh libraries'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('My library'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('New library').last);
+      await tester.pumpAndSettle();
+      expect(
+        requests.last.url.path,
+        '/kmreader-admin/v1/libraries/new/folders',
+      );
+      expect(find.text('Series A'), findsNothing);
+      expect(requests.every((r) => r.method == 'GET'), isTrue);
+      expect(tester.takeException(), isNull);
+      await tester.pumpWidget(const SizedBox());
+    },
+  );
 
   testWidgets(
     'opening upload page only loads destinations and cannot upload without file selection',
