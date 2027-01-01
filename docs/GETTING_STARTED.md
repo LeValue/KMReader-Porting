@@ -37,13 +37,32 @@ prefix and sign in with your Komga credentials or API key. Use HTTPS when
 connecting outside a trusted network. Browse a library and download a volume
 to read offline. KMReader synchronizes progress when the server is available.
 
-If your router blocks DNS responses with private addresses, keep the HTTPS
-hostname in the server URL. Under **Server DNS**, enter the server's private
-IPv4 address without a port. KMReader connects directly to that address and
-still checks the certificate against the hostname. This applies only to
-that profile, including background downloads. Leave it empty to use system DNS.
-Away from home, a VPN must route traffic to the same address and port.
-Edit the existing profile to keep offline books when moving from HTTP to HTTPS.
+### Server DNS
+
+Keep the HTTPS hostname, port and any path prefix in the URL. Edit the
+existing profile to keep offline books. **Server DNS** applies to this
+profile, including background downloads. Existing profiles keep their
+previous DNS setting. To replace a manual address, choose **Automatic**
+or a provider and save. No IP is required for these choices.
+
+- **Automatic** is the default for new profiles. It tries the device
+  resolver first. For HTTPS hostnames, if lookup fails, times out or returns
+  only unusable addresses, it queries Google over HTTPS. IP literals,
+  HTTP, single-label hosts, common local suffixes such as `.local` and
+  `.ts.net`, and connections using a system proxy stay on the system path.
+- **System DNS** uses the device resolver without an external fallback.
+- **Google**, **Cloudflare** and **Custom DNS over HTTPS** send the server
+  hostname directly to the chosen resolver. For a custom provider enter an
+  HTTPS endpoint supporting RFC 8484 POST, without credentials, query or
+  fragment. The device must be able to resolve the provider itself.
+- **Manual IPv4** connects to a private IPv4 address without a DNS lookup
+  for Komga. Enter the port only in the server URL.
+
+A DNS provider receives the hostname, not Komga credentials or book paths.
+KMReader checks TLS against the original hostname and stops on certificate
+errors. DoH answers are cached in memory for up to their remaining TTL,
+capped at five minutes. To reach a private address away from home, connect
+a VPN that routes traffic to the same address and port.
 
 See [Komga library management](KOMGA_LIBRARY_MANAGEMENT.md) for administration
 and batch uploads.

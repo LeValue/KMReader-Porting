@@ -1,37 +1,56 @@
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:kmreader/core/server_dns.dart';
 import 'package:kmreader/ui/komga_lan_field.dart';
 
 void main() {
   testWidgets(
-    'a private route can be entered, inspected and cleared on a phone',
+    'a phone can switch DNS policy without retaining an obsolete override',
     (tester) async {
-      final controller = TextEditingController();
-      addTearDown(controller.dispose);
+      ServerDns dns = (mode: DnsMode.manual, value: '192.168.1.40');
       await tester.pumpWidget(
         MaterialApp(
           home: Scaffold(
             body: SizedBox(
-              width: 320,
-              child: KomgaLanField(controller: controller, enabled: true),
+              width: 280,
+              child: StatefulBuilder(
+                builder: (context, setState) => KomgaLanField(
+                  dns: dns,
+                  enabled: true,
+                  onChanged: (value) => setState(() => dns = value),
+                ),
+              ),
             ),
           ),
         ),
       );
-      expect(find.text('System DNS'), findsOneWidget);
+      Future<void> choose(String label) async {
+        await tester.tap(find.byType(DropdownButton<DnsMode>));
+        await tester.pumpAndSettle();
+        await tester.tap(find.text(label).last);
+        await tester.pumpAndSettle();
+      }
+
+      expect(find.text('192.168.1.40'), findsOneWidget);
+      await choose('Automatic (recommended)');
+      expect(dns, automaticDns);
       expect(find.byType(TextField), findsNothing);
-      await tester.tap(find.text('Server DNS'));
-      await tester.pumpAndSettle();
-      await tester.enterText(find.byType(TextField), '192.168.1.50');
-      await tester.tap(find.text('Server DNS'));
-      await tester.pumpAndSettle();
-      expect(find.text('192.168.1.50'), findsOneWidget);
-      await tester.tap(find.text('Server DNS'));
-      await tester.pumpAndSettle();
-      await tester.tap(find.byTooltip('Use system DNS'));
-      await tester.pumpAndSettle();
-      expect(controller.text, isEmpty);
-      expect(find.text('System DNS'), findsOneWidget);
+      await choose('Google');
+      expect(dns.mode, DnsMode.google);
+      await choose('Cloudflare');
+      expect(dns.mode, DnsMode.cloudflare);
+      await choose('Custom DNS over HTTPS');
+      await tester.enterText(
+        find.byType(TextField),
+        'https://resolver.invalid/dns-query',
+      );
+      expect(dns.value, 'https://resolver.invalid/dns-query');
+      await choose('Manual IPv4');
+      expect(dns.value, isNull);
+      await tester.enterText(find.byType(TextField), '10.0.0.3');
+      expect(dns.value, '10.0.0.3');
+      await choose('System DNS');
+      expect(dns, systemDns);
       expect(tester.takeException(), isNull);
     },
   );

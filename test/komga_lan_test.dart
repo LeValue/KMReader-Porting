@@ -4,14 +4,20 @@ import 'dart:io';
 
 import 'package:flutter_test/flutter_test.dart';
 import 'package:kmreader/core/api.dart';
-import 'package:kmreader/core/komga_lan.dart';
+import 'package:kmreader/core/dns_over_https.dart';
+import 'package:kmreader/core/server_dns.dart';
 import 'package:kmreader/core/models.dart';
 
 void main() {
+  String? normalizeLanIp(Uri url, String? ip) =>
+      normalizeServerDns(url, (mode: DnsMode.manual, value: ip)).value;
   test('private routes are opt-in and limited to HTTPS hostnames and RFC1918 addresses', () {
     final url = Uri.parse('https://library.invalid:8443/komga');
-    expect(normalizeLanIp(url, ' '), isNull);
-    expect(normalizeLanIp(Uri.parse('http://127.0.0.1'), null), isNull);
+    expect(() => normalizeLanIp(url, ' '), throwsFormatException);
+    expect(
+      normalizeServerDns(Uri.parse('http://127.0.0.1'), systemDns),
+      systemDns,
+    );
     for (final ip in [
       '192.168.0.1',
       '10.1.2.3',
@@ -56,7 +62,7 @@ void main() {
       '-subj',
       '/CN=library.invalid',
       '-addext',
-      'subjectAltName=DNS:library.invalid',
+      'subjectAltName=DNS:library.invalid,IP:127.0.0.1',
       '-keyout',
       'server.key',
       '-out',
@@ -74,7 +80,45 @@ void main() {
     );
     addTearDown(() => server.close(force: true));
     final received = <Uri>[];
+    var questions = 0;
     server.listen((r) async {
+      if (r.uri.path == '/dns-query') {
+        questions++;
+        expect(r.method, 'POST');
+        expect(r.headers.value('X-API-Key'), isNull);
+        expect(r.headers.value('Authorization'), isNull);
+        expect(r.uri.hasQuery, isFalse);
+        final query = await r.expand((chunk) => chunk).toList();
+        expect(query, dnsQuestion('library.invalid', 1));
+        query[2] = 0x81;
+        query[3] = 0x80;
+        query[7] = 1;
+        r.response.headers.contentType = ContentType(
+          'application',
+          'dns-message',
+        );
+        r.response.add([
+          ...query,
+          192,
+          12,
+          0,
+          1,
+          0,
+          1,
+          0,
+          0,
+          0,
+          60,
+          0,
+          4,
+          192,
+          168,
+          1,
+          50,
+        ]);
+        await r.response.close();
+        return;
+      }
       received.add(r.requestedUri);
       expect(r.headers.value('X-API-Key'), 'synthetic');
       await r.drain<void>();
@@ -89,7 +133,7 @@ void main() {
           Uri.parse('https://$host:${server.port}/komga'),
           authentication: Authentication.apiKey,
           credential: 'synthetic',
-          lanIp: '192.168.1.50',
+          dns: (mode: DnsMode.manual, value: '192.168.1.50'),
         );
         final untrusted = api('library.invalid');
         addTearDown(untrusted.close);
@@ -110,7 +154,19 @@ void main() {
           length: 2,
           progress: (_) {},
         );
-        expect(received, hasLength(4));
+        final custom = KomgaApi(
+          client.base,
+          authentication: Authentication.apiKey,
+          credential: 'synthetic',
+          dns: (
+            mode: DnsMode.custom,
+            value: 'https://127.0.0.1:${server.port}/dns-query',
+          ),
+        );
+        addTearDown(custom.close);
+        expect((await custom.user())['id'], 'reader');
+        expect(questions, 1);
+        expect(received, hasLength(5));
         for (final uri in received) {
           expect(uri.origin, client.base.origin);
           expect(uri.path, startsWith('/komga/'));
@@ -119,7 +175,9 @@ void main() {
         expect(destinations, everyElement('192.168.1.50'));
       },
       socketStartConnect: (host, port, {sourceAddress, sourcePort = 0}) {
-        destinations.add((host as InternetAddress).address);
+        if (host is InternetAddress && !host.isLoopback) {
+          destinations.add(host.address);
+        }
         expect(port, server.port);
         return outer.run(
           () => Socket.startConnect(InternetAddress.loopbackIPv4, port),

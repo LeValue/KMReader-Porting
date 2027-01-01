@@ -6,6 +6,7 @@ import 'dart:typed_data';
 import 'package:http/http.dart' as http;
 import 'package:flutter/foundation.dart' show compute;
 
+import 'server_dns.dart';
 import 'models.dart';
 import 'komga_lan.dart';
 import 'app_version.dart';
@@ -35,10 +36,8 @@ class KomgaApi {
     required this.authentication,
     required this._credential,
     http.Client? client,
-    String? lanIp,
-  }) : _client =
-           client ??
-           (lanIp == null ? http.Client() : komgaLanClient(base, lanIp));
+    ServerDns dns = systemDns,
+  }) : _client = client ?? komgaClient(base, dns);
   final Uri base;
   final Authentication authentication;
   final String _credential;

@@ -2,6 +2,7 @@ import 'dart:convert';
 
 import 'package:crypto/crypto.dart';
 
+import 'server_dns.dart';
 import 'page_motion.dart';
 
 typedef Json = Map<String, dynamic>;
@@ -71,7 +72,7 @@ class ServerProfile {
     this.source = 'komga',
     this.isProtected = false,
     this.credentialSlot,
-    this.lanIp,
+    this.dns = systemDns,
   });
   final String id, name, url, email;
   final Authentication authentication;
@@ -82,7 +83,7 @@ class ServerProfile {
   final String source;
   final bool isProtected;
   final String? credentialSlot;
-  final String? lanIp;
+  final ServerDns dns;
   String get credentialKey => credentialSlot ?? id;
   bool get isKindle => source == 'kindle';
   factory ServerProfile.fromJson(Json j) => ServerProfile(
@@ -98,7 +99,7 @@ class ServerProfile {
     source: j['source'] == 'kindle' ? 'kindle' : 'komga',
     isProtected: j['protected'] == true,
     credentialSlot: j['credentialSlot'] as String?,
-    lanIp: j['lanIp'] as String?,
+    dns: readServerDns(j),
   );
   Json toJson() => {
     'id': id,
@@ -113,7 +114,9 @@ class ServerProfile {
     if (isKindle) 'source': source,
     if (isProtected) 'protected': true,
     if (credentialSlot != null) 'credentialSlot': credentialSlot,
-    if (lanIp != null) 'lanIp': lanIp,
+    if (dns.mode != DnsMode.system) 'dnsMode': dns.mode.name,
+    if (dns.mode == DnsMode.manual) 'lanIp': dns.value,
+    if (dns.mode == DnsMode.custom) 'dohEndpoint': dns.value,
   };
   static String identity(Uri url, String userId) =>
       sha256.convert(utf8.encode('$url\n$userId')).toString();

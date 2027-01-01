@@ -2,6 +2,7 @@ import 'package:flutter/material.dart';
 
 import '../../core/app_controller.dart';
 import '../../core/models.dart';
+import '../../core/server_dns.dart';
 import '../../ui/common.dart';
 import '../../ui/strings.dart';
 import '../../ui/komga_lan_field.dart';
@@ -17,7 +18,7 @@ class ServerEditPage extends StatefulWidget {
 }
 
 class _ServerEditPageState extends State<ServerEditPage> {
-  late final _lanIp = TextEditingController(text: widget.profile.lanIp);
+  late ServerDns _dns = widget.profile.dns;
   late final _name = TextEditingController(text: widget.profile.name);
   late final _address = TextEditingController(text: widget.profile.url);
   final _secret = TextEditingController();
@@ -39,7 +40,7 @@ class _ServerEditPageState extends State<ServerEditPage> {
         name: _name.text,
         isProtected: _protected,
         address: _address.text,
-        lanIp: _lanIp.text,
+        dns: _dns,
         authenticationReason: tr(context, 'Authenticate to edit this server.'),
         authentication: _method,
         secret: _secret.text,
@@ -63,7 +64,6 @@ class _ServerEditPageState extends State<ServerEditPage> {
   void dispose() {
     _name.dispose();
     _address.dispose();
-    _lanIp.dispose();
     _secret.dispose();
     super.dispose();
   }
@@ -95,7 +95,11 @@ class _ServerEditPageState extends State<ServerEditPage> {
               ),
               onChanged: (_) => setState(() {}),
             ),
-            KomgaLanField(controller: _lanIp, enabled: !_saving),
+            KomgaLanField(
+              dns: _dns,
+              onChanged: (dns) => setState(() => _dns = dns),
+              enabled: !_saving,
+            ),
             const SizedBox(height: 8),
             Text(widget.profile.email),
             const SizedBox(height: 12),
