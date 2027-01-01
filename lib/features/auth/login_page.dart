@@ -98,12 +98,14 @@ class _LoginPageState extends State<LoginPage> {
         child: ListView(
           padding: const EdgeInsets.all(24),
           children: [
-            Icon(
-              CupertinoIcons.tray_2,
-              size: 52,
-              color: Theme.of(context).colorScheme.secondary,
-            ),
-            const SizedBox(height: 24),
+            if (MediaQuery.sizeOf(context).height >= 920) ...[
+              Icon(
+                CupertinoIcons.tray_2,
+                size: 52,
+                color: Theme.of(context).colorScheme.secondary,
+              ),
+              const SizedBox(height: 24),
+            ],
             Text(
               tr(context, 'Connect to Komga'),
               style: Theme.of(context).textTheme.headlineMedium,

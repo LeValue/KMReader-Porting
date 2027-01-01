@@ -608,7 +608,10 @@ void main() {
           const Duration(seconds: 10),
         );
         expect(find.text('Connect to Komga'), findsOneWidget);
+        expect(find.text('Automatic (recommended)'), findsOneWidget);
         await tester.ensureVisible(find.text('Sign In'));
+        await tester.pumpAndSettle();
+        expect(find.text('Sign In').hitTestable(), findsOneWidget);
         await tester.tap(find.text('Sign In'));
         await tester.pumpAndSettle(
           const Duration(milliseconds: 100),
