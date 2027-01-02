@@ -51,7 +51,9 @@ void main() {
       final admin = KomgaLibraryAdmin(repo);
       try {
         final root = env['KMREADER_ADMIN_ROOT']!;
-        final installed = object(await api.request('$komgaUploadPrefix/update'));
+        final installed = object(
+          await api.request('$komgaUploadPrefix/update'),
+        );
         expect(installed['managed'], isTrue);
         expect(installed['revision'], greaterThan(0));
         final service = await admin.uploadLibraries();
