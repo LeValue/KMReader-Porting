@@ -10,6 +10,8 @@ import logging
 import os
 from pathlib import Path
 import re
+import secrets
+import time
 import socket
 import threading
 import urllib.error
@@ -59,6 +61,100 @@ def publish(directory, source, destination):
     os.unlink(source, dir_fd=directory)
 
 
+class ClientSessions:
+    """Short-lived capability for clients that participate in policy sync."""
+
+    def __init__(self):
+        self.tokens = {}
+        self.lock = threading.Lock()
+
+    @staticmethod
+    def binding(auth, uid, policies):
+        data = [auth, uid, policies['rules'], policies['managed'], policies.get('defaults')]
+        return hashlib.sha256(json.dumps(data, sort_keys=True).encode()).digest()
+
+    def issue(self, auth, uid, policies):
+        token = secrets.token_urlsafe(32)
+        now = time.monotonic()
+        with self.lock:
+            self.tokens = {t: v for t, v in self.tokens.items() if v[0] > now}
+            if len(self.tokens) >= 4096:
+                self.tokens.pop(next(iter(self.tokens)))
+            self.tokens[token] = (now + 300, self.binding(auth, uid, policies))
+        return token
+
+    def accepts(self, token, auth, uid, policies):
+        with self.lock:
+            found = self.tokens.get(token)
+        return bool(found and found[0] > time.monotonic() and
+                    found[1] == self.binding(auth, uid, policies))
+
+
+class CatalogFilter:
+    """Deny unrecognised routes when a restricted catalog is active."""
+
+    def __init__(self, blocked, rules):
+        self.blocked = blocked
+        self.libraries = any(k.startswith('libraries:') for k in blocked)
+        self.series = any(k.startswith('series:') for k in blocked)
+        self.masked_covers = {rules[k].get('seriesId') for k in blocked if k.startswith('books:')}
+
+    def visible(self, kind, row):
+        if not isinstance(row, dict) or not row.get('id') or kind + ':' + row['id'] in self.blocked:
+            return False
+        if kind != 'libraries' and self.libraries:
+            if not row.get('libraryId') or 'libraries:' + row['libraryId'] in self.blocked:
+                return False
+        if kind == 'books' and self.series:
+            if not row.get('seriesId') or 'series:' + row['seriesId'] in self.blocked:
+                return False
+        return True
+
+    def clean(self, kind, data):
+        if isinstance(data, list):
+            return [r for r in data if self.visible(kind, r)]
+        if isinstance(data, dict) and isinstance(data.get('content'), list):
+            rows = self.clean(kind, data['content'])
+            return dict(data, content=rows, numberOfElements=len(rows), empty=not rows)
+        if self.visible(kind, data):
+            return data
+        raise Failure(404, 'Unavailable')
+
+    def check(self, app, auth, path, method):
+        if re.fullmatch(r'/api/v2/users/me(?:/api-keys(?:/[\w-]+)?)?', path):
+            return None
+        if method in ('GET', 'HEAD', 'POST'):
+            listing = re.fullmatch(r'/api/v1/(libraries|series|books)(?:/(?:list|new|updated|ondeck|latest|duplicates))?', path)
+            if listing and (method != 'POST' or path.endswith('/list')):
+                return listing[1]
+        direct = re.fullmatch(r'/api/v1/(libraries|series|books)/([\w-]+)(/.*)?', path)
+        if not direct:
+            raise Failure(403, 'Restricted catalog')
+        kind, identifier, tail = direct.groups()
+        if kind + ':' + identifier in self.blocked:
+            raise Failure(403, 'Restricted item')
+        if not tail and method in ('GET', 'HEAD'):
+            return kind
+        if kind == 'series' and tail == '/books' and method == 'GET':
+            return 'books'
+        if kind == 'books' and tail in ('/previous', '/next') and method == 'GET':
+            return 'books'
+        if kind == 'books' and tail:
+            read = re.fullmatch(r'/(?:file|thumbnail|pages(?:/\d+(?:/thumbnail)?)?|manifest|positions|resources/[^?#]+)', tail)
+            if ((method in ('GET', 'HEAD') and read) or
+                    (tail in ('/read-progress', '/progression') and method in ('GET','PUT','PATCH','DELETE'))):
+                if not self.series and not self.libraries:
+                    return None
+                book = app.request(auth, '/api/v1/books/' + identifier)
+                if self.visible('books', book):
+                    return None
+        if (kind == 'series' and tail == '/thumbnail' and method in ('GET', 'HEAD')
+                and None not in self.masked_covers and identifier not in self.masked_covers):
+            if self.visible('series', app.request(auth, '/api/v1/series/' + identifier)):
+                return None
+        raise Failure(403, 'Restricted catalog')
+
+
 class AccountAccess:
     """Project protected libraries and series onto Komga's own reader ACLs."""
 
@@ -80,9 +176,85 @@ class AccountAccess:
             raise Failure(400, 'Invalid access selection')
         return sorted(set(values))
 
+    modes = ('free', 'lock', 'hide')
+
+    @staticmethod
+    def effective(rule, uid, grants, key, admin=False):
+        if 'mode' in rule:
+            return rule.get('exceptions', {}).get(uid, rule['mode'])
+        if grants == '*' or key in grants or admin:
+            return 'free'
+        return rule.get('mode', 'hide')
+
+    def _read(self):
+        return json.loads(self.path.read_text()) if self.path.exists() else {'rules': {}, 'accounts': {}}
+
+    def _policy(self, user, state):
+        uid = user['id']
+        grants = state['accounts'].get(uid, {}).get('grants', [])
+        personal = state.get('personal', {}).get(uid, {})
+        managed, exceptions = {}, set()
+        for key, rule in state['rules'].items():
+            mode = self.effective(rule, uid, grants, key, 'ADMIN' in user['roles'])
+            if mode != 'free':
+                # Never send other users, sharing labels or a hidden title to a reader.
+                managed[key] = dict(kind=rule['kind'], id=rule['id'], mode=mode)
+            elif (rule.get('exceptions', {}).get(uid) == 'free' or
+                  ('mode' not in rule and (grants == '*' or key in grants))):
+                exceptions.add(key)
+        return personal, managed, exceptions
+
+    @staticmethod
+    def _appearance(value):
+        if not isinstance(value, dict) or any(type(value.get(k)) is not bool for k in ('blur', 'maskTitle', 'hide')):
+            raise Failure(400, 'Invalid visibility')
+        return {k: value[k] for k in ('blur', 'maskTitle', 'hide')}
+
+    def personal(self, user, auth, body):
+        uid = user['id']
+        with self.lock:
+            state = self._read()
+            if body is not None:
+                if set(body) != {'changes'} or not isinstance(body['changes'], dict) or len(body['changes']) > 64:
+                    raise Failure(400, 'Invalid changes')
+                data = state.setdefault('personal', {}).setdefault(uid, {'rules': {}})
+                for key, value in body['changes'].items():
+                    if key == 'defaults':
+                        data[key] = self._appearance(value)
+                        continue
+                    if not re.fullmatch(r'(libraries|books|series):[\w-]{1,120}', key):
+                        raise Failure(400, 'Invalid content identifier')
+                    if value is None:
+                        data['rules'].pop(key, None)
+                        continue
+                    if not isinstance(value, dict) or set(value) - {'kind','id','name','libraryId','seriesId','appearance'}:
+                        raise Failure(400, 'Invalid personal rule')
+                    kind, identifier = key.split(':')
+                    if value.get('id') != identifier or value.get('kind') != kind:
+                        raise Failure(400, 'Invalid target')
+                    rule = dict(kind=kind, id=identifier)
+                    for field in ('name', 'libraryId', 'seriesId'):
+                        if field in value:
+                            if not isinstance(value[field], str) or len(value[field]) > 1024:
+                                raise Failure(400, 'Invalid field')
+                            rule[field] = value[field]
+                    if 'appearance' in value:
+                        rule['appearance'] = self._appearance(value['appearance'])
+                    data['rules'][key] = rule
+                if len(data['rules']) > 5000:
+                    raise Failure(400, 'Too many rules')
+                self.app._save_json(self.path, state)
+            personal, managed, _ = self._policy(user, state)
+            result = dict(owner=uid, rules=personal.get('rules', {}), managed=managed,
+                          defaults=personal.get('defaults'), gateway=self.app.gateway)
+            if self.app.gateway:
+                result['session'] = self.app.sessions.issue(auth, uid, result)
+            return result
+
     def _project(self, user, base, allowed, state, libraries):
         rules = state['rules']
-        denied = [r for key, r in rules.items() if allowed != '*' and key not in allowed]
+        denied = [r for key, r in rules.items() if 'ADMIN' not in user.get('roles', [])
+                  and self.effective(r, user.get('id'), allowed, key) == 'hide']
         blocked = {r['id'] for r in denied if r['kind'] == 'libraries'}
         sharing = base
         if blocked:
@@ -117,7 +289,7 @@ class AccountAccess:
                             desired['labelsExclude'] != sorted(user['labelsExclude']))
             result.append({**user, 'base': base, 'grants': grants})
         result.sort(key=lambda u: u['email'].casefold())
-        data = dict(users=result, libraries=libraries, rules=rules, owner=owner, pending=pending)
+        data = dict(users=result, libraries=libraries, rules=rules, owner=owner, pending=pending, policies=2, gateway=self.app.gateway)
         data['revision'] = hashlib.sha256(json.dumps(data, sort_keys=True).encode()).hexdigest()
         return data
 
@@ -141,10 +313,12 @@ class AccountAccess:
 
     def _rule(self, auth, body):
         kind, identifier = body.get('kind'), body.get('id')
-        if kind not in ('libraries', 'series') or not isinstance(identifier, str) or not re.fullmatch(r'[\w-]{1,120}', identifier):
+        if kind not in ('libraries', 'series', 'books') or not isinstance(identifier, str) or not re.fullmatch(r'[\w-]{1,120}', identifier):
             raise Failure(400, 'Invalid content identifier')
         row = self.app.request(auth, f'/api/v1/{kind}/{identifier}')
         rule = dict(kind=kind, id=identifier, name=row.get('metadata', {}).get('title') or row['name'])
+        if kind == 'books':
+            rule.update(seriesId=row['seriesId'], libraryId=row['libraryId'])
         if kind == 'series':
             rule.update(libraryId=row['libraryId'], label=self.prefix + uuid.uuid4().hex,
                         wasLocked=row['metadata'].get('sharingLabelsLock', False))
@@ -185,7 +359,7 @@ class AccountAccess:
             grants = self._ids(grants, state['rules'])
         if 'ADMIN' in roles:
             base, grants = dict(all=True, libraryIds=[]), '*'
-        patch = self._project(user, base, grants, state, snapshot['libraries'])
+        patch = self._project(dict(user, roles=roles), base, grants, state, snapshot['libraries'])
         patch['roles'] = roles
         if 'id' in user:
             uid = user['id']
@@ -206,7 +380,7 @@ class AccountAccess:
 
     def manage(self, auth, owner, body=None):
         with self.lock:
-            state = json.loads(self.path.read_text()) if self.path.exists() else {'rules': {}, 'accounts': {}}
+            state = self._read()
             snapshot = self._snapshot(auth, owner, state)
             if body is None:
                 return snapshot
@@ -217,7 +391,20 @@ class AccountAccess:
                 if action == 'protect':
                     rule = self._rule(auth, body)
                     key = rule['kind'] + ':' + rule['id']
-                    state['rules'].setdefault(key, rule)
+                    if 'mode' in body:
+                        mode, exceptions = body['mode'], body.get('exceptions', {})
+                        ids = {u['id'] for u in snapshot['users']}
+                        if (mode not in self.modes or not isinstance(exceptions, dict) or
+                                any(uid not in ids or opt not in self.modes for uid, opt in exceptions.items())):
+                            raise Failure(400, 'Invalid access rules')
+                        if not self.app.gateway:
+                            raise Failure(409, 'Set up the client gateway first')
+                        stored = state['rules'].setdefault(key, rule)
+                        stored.update(mode=mode, exceptions=exceptions)
+                    elif rule['kind'] == 'books':
+                        raise Failure(400, 'Choose an access mode')
+                    else:
+                        state['rules'].setdefault(key, rule)
                 if action == 'remove':
                     if not isinstance(body.get('key'), str):
                         raise Failure(400, 'Invalid rule')
@@ -240,6 +427,9 @@ class AccountAccess:
                 elif action == 'delete':
                     self.app.request(auth, '/api/v2/users/' + uid, 'DELETE')
                     state['accounts'].pop(uid, None)
+                    state.get('personal', {}).pop(uid, None)
+                    for rule in state['rules'].values():
+                        rule.get('exceptions', {}).pop(uid, None)
                     self.app._save_json(self.path, state)
                 else:
                     raise Failure(400, 'Invalid account operation')
@@ -266,6 +456,8 @@ class Application:
         self.writer = threading.Lock()
         self.enrollments = self.state / 'registered-libraries.json'
         self.enrolled = json.loads(self.enrollments.read_text()) if self.enrollments.exists() else {}
+        self.gateway = config.get('client_gateway') is True
+        self.sessions = ClientSessions()
         self.access = AccountAccess(self)
         self.enrollment_lock = threading.Lock()
         self.opener = urllib.request.build_opener(NoRedirect(), urllib.request.ProxyHandler({}))
@@ -286,12 +478,20 @@ class Application:
         except (OSError, ValueError):
             raise Failure(502, 'Komga is unavailable') from None
 
-    def authorize(self, headers):
+    def identity(self, headers):
+        if hasattr(headers, 'get_all') and any(len(headers.get_all(key, [])) > 1 for key in ('Authorization', 'X-API-Key')):
+            raise Failure(401, 'Ambiguous Komga credentials')
         auth = {key: headers[key] for key in ('Authorization', 'X-API-Key') if headers.get(key)}
         if len(auth) != 1:
             raise Failure(401, 'Komga authentication required')
         user = self.request(auth, '/api/v2/users/me')
-        if 'ADMIN' not in user.get('roles', []) or not user.get('id'):
+        if not user.get('id'):
+            raise Failure(401, 'Invalid Komga identity')
+        return auth, user
+
+    def authorize(self, headers):
+        auth, user = self.identity(headers)
+        if 'ADMIN' not in user.get('roles', []):
             raise Failure(403, 'Komga administrator required')
         # Confirm the effective token's privileges, not only the user's roles.
         self.request(auth, '/api/v1/filesystem', 'POST', {'path': '', 'showFiles': False})
@@ -663,11 +863,59 @@ class Handler(http.server.BaseHTTPRequestHandler):
             raise Failure(400, 'Expected an object')
         return value
 
+    def gateway(self, catalog):
+        # Called only by nginx internal locations. Never trust a client-supplied
+        # identity, User-Agent, path override, or an upstream administrator key.
+        app = self.server.app
+        auth, user = app.identity(self.headers)
+        uid = user['id']
+        state = app.access._read()
+        personal, managed, exceptions = app.access._policy(user, state)
+        session = self.headers.get('X-KMReader-Session')
+        participating = app.sessions.accepts(session, auth, uid, dict(personal, rules=personal.get('rules', {}), managed=managed))
+        blocked = {k for k, r in managed.items() if not participating or r['mode'] == 'hide'}
+        if not participating:
+            blocked.update(set(personal.get('rules', {})) - exceptions)
+        if not blocked:
+            if catalog:
+                raise Failure(403, 'Retry request')
+            self.reply(200, {})
+            return
+        target = self.headers.get('X-Original-URI', '')
+        path = target.split('?')[0]
+        if (not re.fullmatch(r'/api/[a-zA-Z0-9_./-]+', path) or
+                '..' in path or '//' in path or '#' in target):
+            raise Failure(403, 'Invalid path')
+        method = self.headers.get('X-Original-Method', '')
+        if method == 'HEAD':
+            method = 'GET'
+        policy = CatalogFilter(blocked, {**personal.get('rules', {}), **state['rules']})
+        kind = policy.check(app, auth, path, method)
+        if not catalog:
+            # nginx forwards only checked binary requests directly to Komga.
+            # 403 routes catalog requests through the filtering location.
+            self.reply(403 if kind else 200, {})
+            return
+        if not kind or method not in ('GET', 'POST'):
+            raise Failure(403, 'Restricted route')
+        body = self.json_body() if method == 'POST' else None
+        data = app.request(auth, target, method, body)
+        self.reply(200, policy.clean(kind, data))
+
     def dispatch(self):
         try:
             self.connection.settimeout(30)
-            auth, owner = self.server.app.authorize(self.headers)
             url = urllib.parse.urlsplit(self.path)
+            app = self.server.app
+            if url.path == '/v1/me/locks' and self.command in ('GET', 'POST'):
+                auth, user = app.identity(self.headers)
+                body = self.json_body() if self.command == 'POST' else None
+                self.reply(200, app.access.personal(user, auth, body))
+                return
+            if app.gateway and url.path in ('/internal/check', '/internal/catalog'):
+                self.gateway(url.path == '/internal/catalog')
+                return
+            auth, owner = app.authorize(self.headers)
             if url.path == '/v1/access' and self.command in ('GET', 'POST'):
                 body = self.json_body() if self.command == 'POST' else None
                 self.reply(200, self.server.app.access.manage(auth, owner, body))

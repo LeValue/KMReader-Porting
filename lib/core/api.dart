@@ -44,6 +44,7 @@ class KomgaApi {
   final http.Client _client;
   bool _closed = false;
   bool authenticating = false;
+  String? policySession;
   NetworkPreferences Function()? readNetworkPreferences;
   NetworkPreferences get network =>
       readNetworkPreferences?.call() ??
@@ -79,6 +80,7 @@ class KomgaApi {
 
   Map<String, String> get headers => {
     'Accept': 'application/json',
+    'X-KMReader-Session': ?policySession,
     'User-Agent': 'KMReader-Porting/$appVersion',
     if (_credential.isNotEmpty)
       if (authentication == Authentication.apiKey)

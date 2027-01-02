@@ -11,6 +11,7 @@ import 'package:kmreader/core/repository.dart';
 import 'package:kmreader/core/store.dart';
 import 'package:kmreader/features/catalog/komga_book_management_page.dart';
 import 'package:kmreader/features/settings/komga_accounts_page.dart';
+import 'package:kmreader/features/settings/server_protection_page.dart';
 import 'package:kmreader/features/settings/komga_upload_page.dart';
 import 'package:kmreader/features/settings/library_editor.dart';
 import 'package:kmreader/features/settings/settings_style.dart';
@@ -40,6 +41,7 @@ void main() {
           ('GET', '/kmreader-admin/v1/access') => {
             'revision': 'abc',
             'owner': 'owner',
+            'gateway': true,
             'pending': false,
             'users': [
               {
@@ -182,6 +184,45 @@ void main() {
     await tester.pumpWidget(const SizedBox());
   });
 
+  testWidgets('server rules have their own editor at mobile width', (
+    tester,
+  ) async {
+    await tester.binding.setSurfaceSize(const Size(360, 780));
+    addTearDown(() => tester.binding.setSurfaceSize(null));
+    await tester.pumpWidget(
+      MaterialApp(home: ServerProtectionPage(repository: repository)),
+    );
+    await tester.pumpAndSettle();
+    expect(find.text('Search accounts'), findsNothing);
+    await tester.tap(find.text('Volumes'));
+    await tester.pumpAndSettle();
+    expect(find.text('Everyone'), findsOneWidget);
+    final choices = find.byType(DropdownButton<String>);
+    await tester.tap(choices.first);
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Require unlock').last);
+    await tester.pumpAndSettle();
+    await tester.tap(choices.last);
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Free access').last);
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Save'));
+    await tester.pumpAndSettle();
+    final body = jsonDecode(
+      requests.singleWhere((r) => r.method == 'POST').body,
+    );
+    expect(body, {
+      'revision': 'abc',
+      'action': 'protect',
+      'kind': 'series',
+      'id': 'series',
+      'mode': 'lock',
+      'exceptions': {'reader': 'free'},
+    });
+    expect(tester.takeException(), isNull);
+    await tester.pumpWidget(const SizedBox());
+  });
+
   testWidgets('selected access edits only the chosen reader', (tester) async {
     await tester.binding.setSurfaceSize(const Size(850, 1080));
     addTearDown(() => tester.binding.setSurfaceSize(null));
@@ -191,11 +232,8 @@ void main() {
     await tester.pumpAndSettle();
     await tester.tap(find.text('reader@example.invalid'));
     await tester.pumpAndSettle();
-    expect(find.text('Selected only'), findsOneWidget);
-    await tester.ensureVisible(find.text('Series · Volumes'));
-    await tester.pumpAndSettle();
-    await tester.tap(find.text('Series · Volumes'));
-    await tester.pumpAndSettle();
+    expect(find.text('Protected content'), findsNothing);
+    expect(find.text('Series · Volumes'), findsNothing);
     await tester.tap(find.text('Save'));
     await tester.pumpAndSettle();
     final body = jsonDecode(
@@ -203,7 +241,7 @@ void main() {
     );
     expect(body['id'], 'reader');
     expect(body['action'], 'update');
-    expect(body['grants'], ['libraries:library', 'series:series']);
+    expect(body['grants'], ['libraries:library']);
     expect(body.containsKey('password'), isFalse);
     await tester.pumpWidget(const SizedBox());
   });

@@ -1927,7 +1927,13 @@ class _ReaderPageState extends State<ReaderPage>
   ).whenComplete(_scheduleControlsHide);
 
   @override
-  Widget build(BuildContext context) {
+  Widget build(BuildContext context) => ContentGate(
+    repository: widget.repository,
+    item: CatalogItem('books', widget.book.json),
+    child: Builder(builder: _buildReader),
+  );
+
+  Widget _buildReader(BuildContext context) {
     if (_preparing || _preparationError != null) {
       return Scaffold(
         appBar: AppBar(title: Text(widget.book.title)),

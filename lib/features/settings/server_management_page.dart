@@ -23,7 +23,7 @@ class ServerManagementPage extends StatelessWidget {
       length: 4,
       child: Scaffold(
         appBar: AppBar(
-          title: Text(tr(context, 'Server Management')),
+          title: Text(tr(context, 'Tasks, sessions and logs')),
           bottom: TabBar(
             isScrollable: true,
             tabAlignment: TabAlignment.start,

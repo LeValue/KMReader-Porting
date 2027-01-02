@@ -1,3 +1,5 @@
+import 'dart:convert';
+
 import 'package:flutter/foundation.dart';
 
 import 'models.dart';
@@ -38,7 +40,7 @@ class ContentRule {
   };
 }
 
-/// Rules are local to the account. Only display defaults are app-wide.
+/// Local files and profiles without a custom default use the app setting.
 /// Never persist a grant, including for a separately launched Windows reader.
 class ContentPrivacy extends ChangeNotifier {
   ContentPrivacy(this.store)
@@ -101,16 +103,18 @@ class ContentPrivacy extends ChangeNotifier {
 
 class ContentLocks {
   ContentLocks._(this.privacy, this.profile) {
-    final entries = privacy.store.setting<List<dynamic>>(_setting) ?? const [];
-    for (final value in entries) {
-      final row = object(value);
-      final rule = ContentRule(
-        CatalogItem(text(row['kind']), row),
-        row['appearance'] == null
-            ? null
-            : LockAppearance.fromJson(object(row['appearance'])),
-      );
-      _rules[rule.key] = rule;
+    final saved = privacy.store.setting<dynamic>(_setting);
+    final state = object(saved);
+    if (saved is List) {
+      // Import locks created by earlier releases individually.
+      for (final entry in saved) {
+        final rule = _parse(object(entry));
+        _personal[rule.key] = rule;
+        _pending[rule.key] = rule.json;
+      }
+    } else {
+      _pending.addAll(object(state['pending']));
+      _load(state);
     }
     _indexParents();
   }
@@ -118,21 +122,155 @@ class ContentLocks {
   final ContentPrivacy privacy;
   final String profile;
   String get _setting => 'contentLocks:$profile';
+  final _personal = <String, ContentRule>{};
+  final _managed = <String, ContentRule>{};
   final _rules = <String, ContentRule>{};
   final _grants = <String>{};
+  final _pending = <String, dynamic>{};
+  LockAppearance? _defaults;
+  LockAppearance get defaults => _defaults ?? privacy.defaults;
+  int _managedRevision = 0;
+  int get managedRevision => _managedRevision;
+  bool get hasMandatory =>
+      _managed.values.any((r) => r.appearance?.hide == false);
+  bool get canManage =>
+      hasMandatory || _personal.values.any((r) => !denied(r.item));
+  bool get hasPending => _pending.isNotEmpty;
   Iterable<ContentRule> get rules => _rules.values;
+  Iterable<ContentRule> get personalRules => _personal.values;
   bool get hasGrants => _grants.isNotEmpty;
-  ContentRule? direct(CatalogItem item) => _rules['${item.kind}:${item.id}'];
+  ContentRule? direct(CatalogItem item) => _personal['${item.kind}:${item.id}'];
+  bool managed(CatalogItem item) =>
+      _applicable(item).any((r) => _managed.containsKey(r.key));
+  bool denied(CatalogItem item) =>
+      _applicable(item).any((r) => _managed[r.key]?.appearance?.hide == true);
+
+  ContentRule _parse(Json row) => ContentRule(
+    CatalogItem(text(row['kind']), row),
+    row['appearance'] == null
+        ? null
+        : LockAppearance.fromJson(object(row['appearance'])),
+  );
+
+  void _load(Json state) {
+    _defaults = state['defaults'] == null
+        ? null
+        : LockAppearance.fromJson(object(state['defaults']));
+    _personal.clear();
+    for (final value in object(state['rules']).values) {
+      final rule = _parse(object(value));
+      _personal[rule.key] = rule;
+    }
+    _managed.clear();
+    for (final value in object(state['managed']).values) {
+      final row = object(value);
+      final rule = ContentRule(
+        CatalogItem(text(row['kind']), row),
+        LockAppearance(hide: row['mode'] != 'lock'),
+      );
+      _managed[rule.key] = rule;
+    }
+  }
+
+  Json get _state => {
+    'rules': {for (final e in _personal.entries) e.key: e.value.json},
+    'managed': {
+      for (final e in _managed.entries)
+        e.key: {
+          'kind': e.value.item.kind,
+          'id': e.value.item.id,
+          'mode': e.value.appearance!.hide ? 'hide' : 'lock',
+        },
+    },
+    'defaults': _defaults?.json,
+    'pending': _pending,
+  };
+
+  Json get changes {
+    final batch = <String, dynamic>{};
+    var bytes = 0;
+    for (final entry in _pending.entries) {
+      bytes += utf8.encode(jsonEncode({entry.key: entry.value})).length;
+      if (batch.isNotEmpty && (bytes > 15000 || batch.length >= 64)) break;
+      batch[entry.key] = entry.value;
+    }
+    return batch;
+  }
+
+  // Validate a whole response before acknowledging an offline edit or
+  // replacing any cached restrictions.
+  void _validate(Json snapshot) {
+    for (final section in ['rules', 'managed']) {
+      if (snapshot[section] is! Map) {
+        throw const FormatException('Missing content rules');
+      }
+      for (final entry in object(snapshot[section]).entries) {
+        final row = object(entry.value);
+        if (!const {'libraries', 'series', 'books'}.contains(row['kind']) ||
+            text(row['id']).isEmpty ||
+            entry.key != "${row['kind']}:${row['id']}" ||
+            (section == 'managed' &&
+                !const {'hide', 'lock'}.contains(row['mode']))) {
+          throw const FormatException('Invalid content rule');
+        }
+      }
+    }
+  }
+
+  void accept(Json snapshot, Json sent) {
+    _validate(snapshot);
+    final previous = _state..remove('pending');
+    final before = jsonEncode(previous);
+    final previousManaged = jsonEncode(previous['managed']);
+    final wasPending = _pending.isNotEmpty;
+    for (final e in sent.entries) {
+      if (identical(_pending[e.key], e.value)) _pending.remove(e.key);
+    }
+    final rules = Map<String, dynamic>.of(object(snapshot['rules']));
+    for (final e in _pending.entries) {
+      if (e.key == 'defaults') continue;
+      if (e.value == null) {
+        rules.remove(e.key);
+      } else {
+        rules[e.key] = e.value;
+      }
+    }
+    _load({
+      ...snapshot,
+      'rules': rules,
+      'defaults': _pending['defaults'] ?? snapshot['defaults'],
+    });
+    final updated = _state..remove('pending');
+    if (previousManaged != jsonEncode(updated['managed'])) _managedRevision++;
+    if (jsonEncode(updated) == before) {
+      _indexParents();
+      // A server acknowledgement must not close a reader that was just unlocked.
+      if (wasPending && sent.isNotEmpty) _write();
+      return;
+    }
+    _grants.clear();
+    _write();
+  }
+
+  void setDefaults(LockAppearance value) {
+    _defaults = value;
+    _pending['defaults'] = value.json;
+    _write();
+  }
 
   bool _libraries = false, _series = false;
   void _indexParents() {
+    _rules
+      ..clear()
+      ..addAll(_managed)
+      ..addAll(_personal);
     _libraries = rules.any((rule) => rule.item.kind == 'libraries');
     _series = rules.any((rule) => rule.item.kind == 'series');
   }
 
   Iterable<ContentRule> _applicable(CatalogItem item) sync* {
     if (_rules.isEmpty) return;
-    final own = direct(item);
+    final own = _rules['${item.kind}:${item.id}'];
     final isBook = item.kind == 'books';
     if ((isBook && (_libraries || _series)) ||
         (item.kind == 'series' && _libraries)) {
@@ -172,10 +310,13 @@ class ContentLocks {
   LockAppearance? appearance(CatalogItem item) {
     if (_rules.isEmpty) return null;
     var locked = false;
-    var result = privacy.defaults;
+    var result = defaults;
     for (final rule in _applicable(item)) {
+      if (_managed[rule.key]?.appearance?.hide == true) {
+        return const LockAppearance(hide: true);
+      }
       if (!_grants.contains(rule.key)) locked = true;
-      result = rule.appearance ?? result;
+      result = _personal[rule.key]?.appearance ?? result;
     }
     return locked ? result : null;
   }
@@ -189,23 +330,23 @@ class ContentLocks {
       throw ArgumentError('Invalid content lock target');
     }
     final rule = ContentRule(item, appearance);
-    _persist({..._rules, rule.key: rule}, rule.key);
+    _personal[rule.key] = rule;
+    _pending[rule.key] = rule.json;
+    _grants.remove(rule.key);
+    _write();
   }
 
   void remove(CatalogItem item) {
     final key = '${item.kind}:${item.id}';
-    _persist({..._rules}..remove(key), key);
+    _personal.remove(key);
+    _pending[key] = null;
+    _grants.remove(key);
+    _write();
   }
 
-  void _persist(Map<String, ContentRule> next, String key) {
-    privacy.store.setSetting(_setting, [
-      for (final rule in next.values) rule.json,
-    ]);
-    _rules
-      ..clear()
-      ..addAll(next);
+  void _write() {
+    privacy.store.setSetting(_setting, _state);
     _indexParents();
-    _grants.remove(key);
     privacy._changed();
   }
 
@@ -214,20 +355,32 @@ class ContentLocks {
   }
 
   LockAppearance inherited(CatalogItem item) {
-    var result = privacy.defaults;
+    var result = defaults;
     for (final rule in _applicable(item)) {
-      if (rule != direct(item)) result = rule.appearance ?? result;
+      if (rule.key != '${item.kind}:${item.id}') {
+        result = _personal[rule.key]?.appearance ?? result;
+      }
     }
     return result;
   }
 
   void grant(CatalogItem item) {
+    if (denied(item)) return;
     _grants.addAll(_applicable(item).map((rule) => rule.key));
     privacy._changed();
   }
 
+  void grantManaged() {
+    _grants.addAll(
+      _managed.keys.where((key) => _managed[key]!.appearance?.hide == false),
+    );
+    privacy._changed();
+  }
+
   void grantAll() {
-    _grants.addAll(_rules.keys);
+    _grants.addAll(
+      _rules.keys.where((key) => _managed[key]?.appearance?.hide != true),
+    );
     privacy._changed();
   }
 }

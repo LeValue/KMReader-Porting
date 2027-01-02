@@ -73,6 +73,86 @@ class Repository extends ChangeNotifier {
   final KomgaApi api;
   final LocalStore store;
   ContentLocks get locks => store.contentPrivacy.forProfile(profile.id);
+  Timer? _lockTimer;
+  Future<void>? _lockRequest;
+  final lockStatus = ValueNotifier<String>('local');
+  bool get supportsLockSync =>
+      !backgroundTransfer &&
+      profile.source == 'komga' &&
+      (profile.userId != null ||
+          RegExp(r'^[a-f0-9]{64}$').hasMatch(profile.id));
+
+  Future<void> syncLocks() {
+    if (!supportsLockSync || _disposed || offline) return Future.value();
+    final pending = _lockRequest;
+    if (pending != null) {
+      return pending.then((_) async {
+        if (!_disposed &&
+            locks.hasPending &&
+            const {'partial', 'synced'}.contains(lockStatus.value)) {
+          await syncLocks();
+        }
+      });
+    }
+    return _lockRequest = _syncLocks().whenComplete(() => _lockRequest = null);
+  }
+
+  Future<void> _syncLocks() async {
+    _lockTimer?.cancel();
+    const path = '/kmreader-admin/v1/me/locks';
+    try {
+      // Verify account identity before uploading any offline edits.
+      var sent = <String, dynamic>{};
+      do {
+        final response = object(
+          await api
+              .request(
+                path,
+                method: sent.isEmpty ? 'GET' : 'POST',
+                body: sent.isEmpty ? null : {'changes': sent},
+              )
+              .timeout(const Duration(seconds: 6)),
+        );
+        if (_disposed || offline || store.accountRemoved(profile.id)) return;
+        final owner = text(response['owner']);
+        if (owner.isEmpty ||
+            (profile.userId != null
+                ? owner != profile.userId
+                : ServerProfile.identity(api.base, owner) != profile.id) ||
+            response['rules'] is! Map ||
+            response['managed'] is! Map) {
+          throw const FormatException('Unexpected lock policy');
+        }
+        final managedBefore = locks.managedRevision;
+        locks.accept(response, sent);
+        api.policySession = response['session'] as String?;
+        if (managedBefore != locks.managedRevision && !_disposed) {
+          refreshContent();
+        }
+        sent = locks.changes;
+        if (sent.isEmpty) {
+          lockStatus.value = response['gateway'] == true ? 'synced' : 'partial';
+        }
+      } while (sent.isNotEmpty && !_disposed && !offline);
+    } catch (error) {
+      if (_disposed) return;
+      lockStatus.value =
+          error is ApiFailure && (error.status == 404 || error.status == 403)
+          ? 'local'
+          : 'retry';
+    } finally {
+      if (!_disposed &&
+          !offline &&
+          _foreground &&
+          lockStatus.value != 'local') {
+        _lockTimer = Timer(
+          const Duration(minutes: 1),
+          () => unawaited(syncLocks()),
+        );
+      }
+    }
+  }
+
   late final BrowsePreferences browse = BrowsePreferences(store);
   late final MediaCache mediaCache = MediaCache(directory, store, profile.id);
   final Directory directory;
@@ -1377,10 +1457,12 @@ class Repository extends ChangeNotifier {
     _offline = value;
     store.setSetting('offline:${profile.id}', value);
     if (offline) {
+      _lockTimer?.cancel();
       pauseDownloads();
       _eventReconnect?.cancel();
       _cancelEvents();
     } else {
+      unawaited(syncLocks());
       unawaited(sync());
       listen();
       resumeDownloads();
@@ -1431,10 +1513,12 @@ class Repository extends ChangeNotifier {
     _komf?.setForeground(value);
     if (profile.isKindle) return;
     if (!value) {
+      _lockTimer?.cancel();
       _eventReconnect?.cancel();
       _refreshTimer?.cancel();
       _cancelEvents();
     } else {
+      unawaited(syncLocks());
       if (!offline &&
           !_eventsSessionExpired &&
           store.setting<bool>('enableSSE') != false &&
@@ -1998,6 +2082,8 @@ class Repository extends ChangeNotifier {
   @override
   void dispose() {
     if (_disposed) return;
+    _lockTimer?.cancel();
+    lockStatus.dispose();
     _komf?.dispose();
     _ocr?.close();
     if (_bubbles != null) unawaited(_bubbles!.close());

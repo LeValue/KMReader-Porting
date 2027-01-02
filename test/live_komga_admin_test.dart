@@ -331,6 +331,39 @@ void main() {
             credential: text(key['key']),
           );
           expect((await existingKey.catalog('books')).items, hasLength(2));
+          if ((await accounts.load())['gateway'] == true) {
+            final me = (await api.user())['id'];
+            Future<void> mode(String opt) async {
+              await accounts.change(await accounts.load(), 'protect', {
+                'kind': 'books',
+                'id': selected.id,
+                'mode': 'lock',
+                'exceptions': {me: 'free', user['id']: opt},
+              });
+            }
+
+            await mode('lock');
+            expect((await reader.catalog('books')).items, hasLength(1));
+            expect((await existingKey.catalog('books')).items, hasLength(1));
+            final path = '/api/v1/books/${selected.id}/file';
+            await expectLater(reader.bytes(path), throwsA(isA<ApiFailure>()));
+            reader.policySession = (await reader.request(
+              '/kmreader-admin/v1/me/locks',
+            ))['session'];
+            expect((await reader.catalog('books')).items, hasLength(2));
+            expect((await reader.bytes(path)).isNotEmpty, isTrue);
+            await mode('hide');
+            reader.policySession = (await reader.request(
+              '/kmreader-admin/v1/me/locks',
+            ))['session'];
+            await expectLater(reader.bytes(path), throwsA(isA<ApiFailure>()));
+            expect((await reader.catalog('books')).items, hasLength(1));
+            await mode('free');
+            expect((await existingKey.catalog('books')).items, hasLength(2));
+            await accounts.change(await accounts.load(), 'remove', {
+              'key': 'books:${selected.id}',
+            });
+          }
           await accounts.change(await accounts.load(), 'protect', {
             'kind': 'series',
             'id': seriesId,

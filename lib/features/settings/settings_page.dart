@@ -4,7 +4,6 @@ import 'package:flutter/cupertino.dart';
 import 'package:flutter/material.dart';
 
 import '../../core/app_controller.dart';
-import '../../core/app_version.dart';
 import '../../core/models.dart';
 import '../../core/download_policy.dart';
 import '../../core/repository.dart';
@@ -319,10 +318,10 @@ class _SettingsIndex extends StatelessWidget {
           if (!repository.profile.isKindle)
             _link(
               context,
-              'Server Info',
+              'Server Management',
               CupertinoIcons.tray_2,
               Colors.blueGrey,
-              _section('Server Info', SettingsSection.server),
+              _section('Server Management', SettingsSection.server),
             ),
         ]),
       ],
@@ -644,10 +643,26 @@ class _SettingsSection extends StatelessWidget {
                     ListTile(
                       leading: const Icon(Icons.manage_accounts_outlined),
                       title: Text(tr(context, 'Manage accounts')),
-                      subtitle: Text(tr(context, 'Server protection')),
+                      subtitle: Text(tr(context, 'Roles and library access')),
                       onTap: repository.offline
                           ? null
-                          : () => manageKomgaAccounts(context, repository),
+                          : () => openServerAdministration(context, repository),
+                    ),
+                  if (repository.profile.admin &&
+                      repository.profile.source == 'komga')
+                    ListTile(
+                      leading: const Icon(Icons.shield_outlined),
+                      title: Text(tr(context, 'Server protection')),
+                      subtitle: Text(
+                        tr(context, 'Content rules and reader exceptions'),
+                      ),
+                      onTap: repository.offline
+                          ? null
+                          : () => openServerAdministration(
+                              context,
+                              repository,
+                              protection: true,
+                            ),
                     ),
                   if (repository.profile.admin &&
                       repository.profile.source == 'komga')
@@ -665,7 +680,7 @@ class _SettingsSection extends StatelessWidget {
                   if (repository.profile.admin) ...[
                     ListTile(
                       leading: const Icon(Icons.admin_panel_settings_outlined),
-                      title: Text(tr(context, 'Server Management')),
+                      title: Text(tr(context, 'Tasks, sessions and logs')),
                       onTap: () => Navigator.push(
                         context,
                         MaterialPageRoute<void>(
@@ -709,16 +724,6 @@ class _SettingsSection extends StatelessWidget {
                         ),
                       ),
                     ),
-                  ListTile(
-                    leading: const Icon(CupertinoIcons.doc_text),
-                    title: Text(tr(context, 'Licenses')),
-                    onTap: () => showLicensePage(
-                      context: context,
-                      applicationName: 'KMReader',
-                      applicationVersion: '$appVersion ($appBuildNumber)',
-                      applicationLegalese: 'Based on KMReader by everpcpc (MIT).\nPorting for Android and Windows.',
-                    ),
-                  ),
                   ListTile(
                     leading: const Icon(CupertinoIcons.square_arrow_right),
                     title: Text(tr(context, 'Disconnect')),

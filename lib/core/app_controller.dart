@@ -659,6 +659,12 @@ class AppController extends ChangeNotifier {
     repository!.offline = store.setting<bool>('offline:${profile.id}') == true;
     if (!standaloneReader) backgroundDownloads.attach(repository);
     if (!repository!.offline) {
+      final active = repository!;
+      await active.syncLocks().timeout(
+        const Duration(seconds: 3),
+        onTimeout: () {},
+      );
+      if (generation != _selection || active.closed) return;
       if (!standaloneReader) repository!.listen();
       unawaited(repository!.sync());
     }

@@ -34,7 +34,7 @@ class KomgaAccounts {
           const ['protect', 'remove', 'sync'].contains(body['action']) &&
           (error.offline || (error.status ?? 0) >= 500)) {
         throw const ApiFailure(
-          'Review the rules in Manage accounts before considering the content protected.',
+          'Review the rules in Server protection before considering the content protected.',
         );
       }
       rethrow;
@@ -66,7 +66,13 @@ class KomgaAccounts {
     if (result['ok'] != true) {
       throw const ApiFailure('The server returned an unexpected response.');
     }
-    if (!repository.closed) repository.refreshContent();
+    if (!repository.closed) {
+      final previous = repository.locks.managedRevision;
+      await repository.syncLocks();
+      if (!repository.closed && previous == repository.locks.managedRevision) {
+        repository.refreshContent();
+      }
+    }
   }
 
   Future<void> password(String id, String password) async {

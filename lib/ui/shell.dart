@@ -598,7 +598,7 @@ class _LibraryTile extends StatelessWidget {
   Widget build(BuildContext context) => ListTile(
     leading: const Icon(CupertinoIcons.book),
     title: Text(catalogTitle(context, repository, item)),
-    trailing: repository.locks.direct(item) == null
+    trailing: !repository.locks.protected(item)
         ? null
         : repository.locks.accessible(item)
         ? Icon(

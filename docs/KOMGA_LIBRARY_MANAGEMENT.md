@@ -29,43 +29,94 @@ non riscrivono il contenuto dei file EPUB/PDF/archivio originali.
 
 ## Account e protezione sul server
 
-Questa funzione richiede il client aggiornato, `kmreader-admin` della stessa
-versione e un amministratore Komga. Per aggiornare il servizio segui la sezione
-**Aggiornamento di un servizio esistente**. Le regole di accesso non richiedono
-di abilitare percorsi di caricamento aggiuntivi.
+### Dove intervenire
 
-1. In **Impostazioni → Info server → Gestione account** crea un account lettore
-   per ogni persona con permessi diversi. Puoi anche modificare ruoli e permessi,
-   reimpostare la password o eliminare un altro account. L’eliminazione cancella
-   anche i progressi di lettura. Usa il profilo personale per la tua password.
-2. Scegli le librerie visibili e abilita la lettura delle pagine. Abilita il
-   download solo quando serve. Un account creato senza librerie ha un catalogo vuoto.
-3. Dal lucchetto nei dettagli di una libreria o serie scegli **Protezione sul
-   server** e conferma. Da un volume il comando interessa esplicitamente
-   **tutta la serie**. Komga supporta restrizioni a livello di serie e libreria.
-   Il blocco di un singolo volume nella serie resta locale. I blocchi locali
-   esistenti non vengono convertiti in regole condivise.
-4. In **Gestione account** apri il lettore e scegli l’accesso ai **Contenuti protetti**.
-   **Nessuno** è il valore iniziale. **Solo quelli selezionati** permette di
-   indicare le singole librerie e serie protette. **Tutti, anche quelli futuri**
-   comprende i blocchi che verranno aggiunti in seguito. Le librerie selezionate
-   al punto 2, i limiti di età e le altre restrizioni Komga continuano a valere.
-   Se una serie e la sua libreria hanno entrambe un blocco, occorrono entrambi
-   i permessi. Autorizzare una libreria rende visibili anche le sue serie prive
-   di un blocco specifico.
-5. Sul client originale accedi con l’account lettore o con una chiave API di
-   quell’account. Aggiorna il catalogo. Komga esclude i contenuti negati dalle
-   risposte e ne impedisce la lettura, senza richiedere un PIN nel client.
-   I dispositivi con le stesse credenziali condividono gli stessi permessi.
-   Le copie e i metadati già salvati sul dispositivo possono restarvi.
-   Non condividere l’account amministratore con i lettori.
+- **Impostazioni → Contenuti protetti** gestisce i blocchi personali. Ogni
+  lettore può aggiungerli dal lucchetto di una libreria, serie o volume. Può
+  sfocare la copertina, mascherare il titolo, nascondere la voce o richiedere
+  solo lo sblocco. Le scelte esplicite del volume prevalgono su quelle della
+  serie, poi della libreria, poi sul valore predefinito.
+- **Gestione server → Gestione account** serve a creare e modificare gli
+  utenti, assegnare ruoli e librerie, cambiare password o eliminare account.
+  L’eliminazione cancella anche i progressi. Non condividere credenziali
+  amministrative con i lettori.
+- **Gestione server → Protezione sul server** raccoglie le regole imposte
+  dall’amministratore. Scegli una libreria oppure apri **Protezione sul server**
+  dal lucchetto della serie o del volume. Scegli la regola per **Tutti gli
+  utenti** e cambia solo le eccezioni. Per limitare una singola persona usa
+  **Accesso libero** come regola generale e scegli la restrizione per il lettore.
+
+| Scelta | KMReader aggiornato | Client originale tramite filtro |
+| --- | --- | --- |
+| Richiedi sblocco | Biometria o codice del dispositivo | Contenuto nascosto |
+| Oscura completamente | Nascosto anche dopo lo sblocco | Contenuto nascosto |
+| Accesso libero | Restano i blocchi personali | Visibile con eccezione esplicita, anche se bloccato personalmente |
+| Predefinito | Segue la regola per tutti | Segue la regola per tutti |
+
+Un blocco personale senza eccezione esplicita nasconde il contenuto sui client
+originali. Un’eccezione vale per quell’elemento. Nessuna eccezione amplia le
+librerie condivise in Komga o supera i divieti dei livelli superiori. Le
+regole precedenti mantengono le autorizzazioni salvate fino alla modifica.
+Le nuove regole riguardano anche gli amministratori. Se vuoi escluderti,
+imposta **Accesso libero** sul tuo account.
+
+Il porting sincronizza le regole con `/kmreader-admin/v1/me/locks`
+all’accesso, dopo le modifiche, al ritorno in primo piano e ogni minuto
+durante l’uso. Ogni modifica riguarda una sola voce. Per modifiche simultanee
+alla stessa voce prevale l’ultima ricevuta. I vecchi blocchi di quel profilo
+vengono importati. Offline valgono le ultime regole salvate. Gli sblocchi
+restano in memoria sul dispositivo. I file locali e Kindle restano separati.
+
+### Filtro per i client originali
+
+Per sincronizzare le preferenze personali basta aggiornare il servizio.
+Per filtrare i client originali e configurare le nuove regole amministrative
+serve anche il filtro nginx. L’esempio è per un ingresso HTTPS dedicato ai
+lettori che usano Basic o chiave API, con Komga alla radice del dominio.
+Non usare questa configurazione per un portale web con login via cookie.
+Il filtro controlla le richieste con le credenziali del lettore e scarta le
+voci protette dai cataloghi. Durante il filtro sono consentite solo le API
+supportate. Alcune viste aggregate, eventi in tempo reale, OPDS, copertine di
+serie e funzioni di gestione possono risultare indisponibili. Le pagine
+filtrate possono avere meno risultati del totale riportato da Komga.
+
+1. Conserva una copia della configurazione nginx, del servizio, del suo
+   JSON e della directory di stato. Aggiorna il servizio come descritto sotto.
+   Verifica che `komga_url` punti **direttamente** al backend Komga locale,
+   distinto da nginx. Mantieni le associazioni e le cartelle esistenti.
+2. Verifica che nginx includa `http_auth_request_module` con `nginx -V 2>&1`.
+   In `config.json` aggiungi `"client_gateway": true` a livello principale
+   e riavvia `kmreader-admin`. Attiva il filtro prima di impostare regole.
+3. Nel blocco nginx `server` conserva la location `/kmreader-admin/` fornita
+   in `debian/nginx-location.conf`. Sostituisci la sola `location /` con
+   il contenuto di `debian/nginx-client-gateway.conf`. Adatta le porte di
+   loopback al backend Komga e al servizio. Verifica con `sudo nginx -t`,
+   quindi esegui `sudo systemctl reload nginx`. Il proxy HTTPS a monte
+   deve mantenere le intestazioni di autenticazione e `X-KMReader-Session`.
+4. Rendi irraggiungibili ai lettori **tutti** gli ingressi diretti al backend,
+   incluse le porte pubblicate da Docker, gli altri proxy e gli accessi VPN.
+   Verifica da un secondo dispositivo che funzionino soltanto gli ingressi
+   filtrati. Evita cache condivise, log delle intestazioni e dei corpi.
+5. Con un account lettore blocca un volume di prova e aggiorna il catalogo
+   di un client originale. Controlla elenco, file e copertina. Prova
+   l’eccezione per lo stesso account e poi rimuovila. Se il filtro manca,
+   il solo aggiornamento dell’app non protegge i client originali.
+
+**Limiti di sicurezza.** Il servizio emette una sessione breve legata alle
+credenziali e alle regole sincronizzate. Il nome del client non concede
+accesso. La verifica biometrica avviene nel porting e non è attestata al
+server. Un client modificato con credenziali valide può implementare lo
+stesso protocollo. Per negare l’accesso indipendentemente dal client usa
+**Oscura completamente** e i permessi nativi di Komga. Il singolo volume
+richiede sempre il filtro. I dati già scaricati e le cache esistenti non
+vengono cancellati. Gli amministratori possono cambiare le regole.
 
 ### Gestione delle regole
 
 Il servizio scrive i permessi nativi di Komga e usa le etichette di condivisione
 riservate `kmreader-private-…` sulle serie. Mantieni il file
 `account-access.json` nella directory di stato del servizio e includilo nel
-backup insieme al database Komga. Contiene le regole e le assegnazioni per ID.
+backup insieme al database Komga. Contiene le regole e le assegnazioni per ID, incluse le preferenze personali e i titoli salvati.
 Le password vengono inoltrate a Komga senza essere salvate dal servizio.
 Usa HTTPS e disabilita la registrazione dei corpi delle richieste nel proxy.
 
@@ -73,7 +124,7 @@ Crea e modifica i lettori da **Gestione account**. Se crei utenti direttamente
 in Komga, inizialmente disabilita tutte le loro librerie. Komga può concedere
 accesso a tutte le librerie per impostazione predefinita. Il servizio non
 intercetta le modifiche fatte fuori da KMReader. Dopo interventi esterni,
-aggiunte di librerie o interruzioni, controlla **Gestione account** e usa
+aggiunte di librerie o interruzioni, controlla **Protezione sul server** e usa
 **Riapplica permessi**. Verifica l’accesso con l’account lettore prima di
 distribuirne le credenziali. Un aggiornamento su più account può interrompersi
 a metà. Se compare un avviso, considera i contenuti ancora accessibili finché

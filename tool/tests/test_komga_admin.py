@@ -26,6 +26,13 @@ class Upstream(http.server.BaseHTTPRequestHandler):
             self.send_error(401); return
         if self.path == '/api/v2/users/me':
             value = {'id': token, 'roles': ['USER'] if token == 'reader' or self.server.revoked else ['ADMIN']}
+        elif self.path in ('/api/v1/books/private', '/api/v1/books/public'):
+            value = {'id': self.path.split('/')[-1], 'name': 'Volume', 'libraryId': 'lib', 'seriesId': 's'}
+        elif self.path in ('/api/v1/books/private/file', '/api/v1/books/public/file'):
+            value = {'read': True}
+        elif self.path.startswith('/api/v1/books?'):
+            value = {'content': [{'id': key, 'name': key, 'seriesId': 's', 'libraryId': 'lib'}
+                                 for key in ('private','public')], 'last': True}
         elif self.path == '/api/v2/users':
             value = self.server.users
         elif self.path in ('/api/v1/libraries', '/api/v1/libraries/lib'):
@@ -49,6 +56,11 @@ class Upstream(http.server.BaseHTTPRequestHandler):
         self.end_headers()
 
     def do_POST(self):
+        if self.path.startswith('/api/v1/books/list'):
+            self.rfile.read(int(self.headers['Content-Length']))
+            self.path = '/api/v1/books?'
+            self.do_GET()
+            return
         if self.headers.get('X-API-Key') not in ('admin', 'other'):
             self.send_error(403); return
         self.rfile.read(int(self.headers.get('Content-Length', 0)))
@@ -132,6 +144,68 @@ class UploadTest(unittest.TestCase):
         self.assertEqual(self.post_json(route, {'parent': '', 'name': 'Reader'}, token='reader')[0], 403)
         self.assertEqual(self.request(route+'?parent=Alias')[0], 503)
         self.assertEqual(self.request(route+'?parent=Existing')[1]['folders'], ['Volumes'])
+
+    def test_personal_policy_is_scoped_and_survives_restart(self):
+        path = '/v1/me/locks'
+        defaults = {'blur': True, 'maskTitle': False, 'hide': False}
+        item = {'kind': 'books', 'id': 'private', 'name': 'Sample', 'appearance': dict(defaults, hide=True)}
+        self.assertEqual(self.request(path, token='bad')[0], 401)
+        self.assertEqual(self.post_json(path, {'owner':'admin','changes':{}}, token='reader')[0], 400)
+        self.assertEqual(self.post_json(path, {'changes':{'books:private':dict(item,mode='free')}},token='reader')[0],400)
+        status, response = self.post_json(path, {'changes':{'books:private':item,'defaults':defaults}}, token='reader')
+        self.assertEqual((status, response['owner']), (200,'reader'))
+        self.assertEqual(self.request(path)[1]['rules'], {})
+        self.assertNotIn('personal', self.request('/v1/access')[1])
+        self.server.app = Application({'komga_url':self.app.base, 'state_directory':str(self.root/'state')})
+        current = self.request(path,token='reader')[1]
+        self.assertEqual(current['rules']['books:private'], item)
+        self.assertEqual(current['defaults'], defaults)
+        self.assertEqual(self.post_json(path, {'changes':{'books:private':None}},token='reader')[1]['rules'],{})
+
+    def test_policy_exceptions_original_and_port(self):
+        path = '/v1/me/locks'
+        self.app.gateway = True
+        def apply(mode, exceptions):
+            rev = self.request('/v1/access')[1]['revision']
+            return self.post_json('/v1/access', dict(action='protect',revision=rev,kind='books',id='private',
+                                                     mode=mode,exceptions=exceptions))[0]
+        def check(name, session='', token='reader'):
+            return self.request('/internal/check', token=token, extra={
+                'X-Original-Method':'GET', 'X-Original-URI':'/api/v1/books/'+name+'/file',
+                'User-Agent':'KMReader-Porting', 'X-KMReader-Session':session})[0]
+        self.assertEqual(apply('lock', {'unknown':'free'}),400)
+        self.assertEqual(apply('lock', {}),200)
+        result = self.request(path,token='reader')[1]
+        self.assertNotIn('name', result['managed']['books:private'])
+        session = result['session']
+        self.assertEqual(check('private'),403)
+        self.assertEqual(check('public'),200)
+        self.assertEqual(check('private',session),200)
+        self.assertEqual(check('private',session,'admin'),403)
+        self.assertEqual(apply('lock',{'reader':'hide'}),200)
+        self.assertEqual(check('private',session),403)
+        fresh = self.request(path,token='reader')[1]
+        self.assertEqual(check('private',fresh['session']),403)
+        self.assertEqual(apply('lock',{'reader':'free'}),200)
+        self.assertEqual(check('private'),200)
+        self.assertEqual(check('private',token='admin'),403)
+        self.assertEqual(apply('free',{'reader':'lock'}),200)
+        self.assertEqual(check('private'),403)
+        self.assertEqual(check('private',token='admin'),200)
+
+    def test_hidden_library_projection_can_be_replaced_by_lock(self):
+        self.app.gateway = True
+        def apply(mode):
+            rev = self.request('/v1/access')[1]['revision']
+            return self.post_json('/v1/access', dict(action='protect',revision=rev,kind='libraries',id='lib',
+                                                     mode=mode,exceptions={}))[0]
+        self.assertEqual(apply('hide'),200)
+        self.assertFalse(self.upstream.users[1]['sharedAllLibraries'])
+        self.assertEqual(apply('lock'),200)
+        self.assertTrue(self.upstream.users[1]['sharedAllLibraries'])
+        result = self.request('/internal/catalog', token='reader',extra={
+            'X-Original-Method':'GET', 'X-Original-URI':'/api/v1/books?size=5'})[1]
+        self.assertEqual(result['content'],[])
 
     def test_account_admin_and_version_guards(self):
         for token in ('reader', 'restricted'):

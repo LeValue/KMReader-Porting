@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:ui' as ui;
 
 import 'package:flutter/material.dart';
@@ -7,6 +8,7 @@ import '../core/models.dart';
 import '../core/repository.dart';
 import '../features/settings/settings_style.dart';
 import '../features/settings/komga_accounts_page.dart';
+import '../features/settings/server_protection_page.dart';
 import 'common.dart';
 import 'device_lock_gate.dart';
 import 'strings.dart';
@@ -70,10 +72,11 @@ Future<bool> _authenticate(BuildContext context, Repository repository) async {
   return ok;
 }
 
-Future<void> manageKomgaAccounts(
+Future<void> openServerAdministration(
   BuildContext context,
-  Repository repository,
-) async {
+  Repository repository, {
+  bool protection = false,
+}) async {
   // The account editor includes library names even for hidden local items.
   if (repository.locks.rules.isNotEmpty &&
       !await _authenticate(context, repository)) {
@@ -84,7 +87,9 @@ Future<void> manageKomgaAccounts(
     await Navigator.push(
       context,
       MaterialPageRoute<void>(
-        builder: (_) => KomgaAccountsPage(repository: repository),
+        builder: (_) => protection
+            ? ServerProtectionPage(repository: repository)
+            : KomgaAccountsPage(repository: repository),
       ),
     );
   });
@@ -95,10 +100,11 @@ Future<bool> unlockItem(
   Repository repository,
   CatalogItem item,
 ) async {
+  if (repository.locks.denied(item)) return false;
   if (repository.locks.accessible(item)) return true;
   if (!await _authenticate(context, repository)) return false;
   repository.locks.grant(item);
-  return true;
+  return repository.locks.accessible(item);
 }
 
 /// Also guards routes already in the navigation stack when their rule changes.
@@ -119,13 +125,19 @@ class ContentGate extends StatelessWidget {
         ? child
         : Scaffold(
             appBar: AppBar(title: Text(tr(context, 'Locked content'))),
-            body: Center(
-              child: FilledButton.icon(
-                onPressed: () => unlockItem(context, repository, item),
-                icon: const Icon(Icons.lock_open),
-                label: Text(tr(context, 'Unlock')),
-              ),
-            ),
+            body: repository.locks.denied(item)
+                ? Center(
+                    child: Text(
+                      tr(context, 'Unavailable even after unlocking.'),
+                    ),
+                  )
+                : Center(
+                    child: FilledButton.icon(
+                      onPressed: () => unlockItem(context, repository, item),
+                      icon: const Icon(Icons.lock_open),
+                      label: Text(tr(context, 'Unlock')),
+                    ),
+                  ),
           ),
   );
 }
@@ -148,7 +160,7 @@ class ContentLockButton extends StatelessWidget {
   Widget build(BuildContext context) => ListenableBuilder(
     listenable: repository.store.contentPrivacy,
     builder: (context, _) {
-      final existing = repository.locks.direct(item) != null;
+      final existing = repository.locks.protected(item);
       return IconButton(
         tooltip: tr(context, existing ? 'Edit content lock' : 'Lock content'),
         icon: Icon(existing ? Icons.lock_outline : Icons.lock_open_outlined),
@@ -164,9 +176,43 @@ Future<void> editContentLock(
   CatalogItem? item,
 ) async {
   if (!await _authenticate(context, repository) || !context.mounted) return;
-  await repository.store.contentPrivacy.privateDialog(
-    () => _editor(context, repository, item),
-  );
+  await repository.store.contentPrivacy.privateDialog(() async {
+    if (item != null &&
+        repository.profile.admin &&
+        repository.profile.source == 'komga') {
+      final choice = await showModalBottomSheet<String>(
+        context: context,
+        showDragHandle: true,
+        builder: (sheet) => SafeArea(
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              ListTile(
+                leading: const Icon(Icons.person_outline),
+                title: Text(tr(sheet, 'My locks')),
+                subtitle: Text(tr(sheet, 'Only for my account')),
+                onTap: () => Navigator.pop(sheet, 'personal'),
+              ),
+              ListTile(
+                leading: const Icon(Icons.shield_outlined),
+                title: Text(tr(sheet, 'Server protection')),
+                subtitle: Text(
+                  tr(sheet, 'Content rules and reader exceptions'),
+                ),
+                enabled: !repository.offline,
+                onTap: () => Navigator.pop(sheet, 'server'),
+              ),
+            ],
+          ),
+        ),
+      );
+      if (choice == null || !context.mounted) return;
+      if (choice == 'server') {
+        return editServerProtection(context, repository, item);
+      }
+    }
+    await _editor(context, repository, item);
+  });
 }
 
 Future<void> _editor(
@@ -177,9 +223,7 @@ Future<void> _editor(
   final locks = repository.locks;
   final rule = item == null ? null : locks.direct(item);
   var inherit = item != null && rule?.appearance == null;
-  final inherited = item == null
-      ? locks.privacy.defaults
-      : locks.inherited(item);
+  final inherited = item == null ? locks.defaults : locks.inherited(item);
   final initial = rule?.appearance ?? inherited;
   var blur = initial.blur, mask = initial.maskTitle, hide = initial.hide;
   final action = await showDialog<String>(
@@ -212,72 +256,50 @@ Future<void> _editor(
                 ),
                 if (item.kind != 'books')
                   Text(tr(dialog, 'Also protects all books inside.')),
-                if (repository.profile.admin &&
-                    repository.profile.source == 'komga' &&
-                    (item.kind == 'libraries' ||
-                        item.kind == 'series' ||
-                        item.kind == 'books' &&
-                            item.book.seriesId.isNotEmpty)) ...[
-                  ListTile(
-                    contentPadding: EdgeInsets.zero,
-                    leading: const Icon(Icons.admin_panel_settings_outlined),
-                    title: Text(tr(dialog, 'Server protection')),
-                    subtitle: Text(
+                if (locks.managed(item))
+                  Padding(
+                    padding: const EdgeInsets.only(top: 10),
+                    child: Text(
                       tr(
                         dialog,
-                        item.kind == 'books'
-                            ? 'Entire series on all clients'
-                            : 'All clients',
+                        'Unlock required by the administrator. You can change how it appears.',
                       ),
                     ),
-                    trailing: const Icon(Icons.chevron_right),
-                    onTap: repository.offline
-                        ? null
-                        : () => Navigator.pop(dialog, 'server'),
                   ),
-                  const Divider(),
-                  Text(
-                    tr(dialog, 'On this device'),
-                    style: Theme.of(dialog).textTheme.titleSmall,
-                  ),
-                ],
                 SwitchListTile.adaptive(
                   contentPadding: EdgeInsets.zero,
                   title: Text(tr(dialog, 'Default')),
                   value: inherit,
                   onChanged: (value) => update(() => inherit = value),
                 ),
-                const Divider(),
               ],
-              SwitchListTile.adaptive(
-                contentPadding: EdgeInsets.zero,
-                title: Text(tr(dialog, 'Hide from catalogs')),
-                value: inherit ? inherited.hide : hide,
-                onChanged: inherit
-                    ? null
-                    : (value) => update(() => hide = value),
-              ),
-              SwitchListTile.adaptive(
-                contentPadding: EdgeInsets.zero,
-                title: Text(tr(dialog, 'Blur cover')),
-                value: inherit ? inherited.blur : blur,
-                onChanged: inherit || hide
-                    ? null
-                    : (value) => update(() => blur = value),
-              ),
-              SwitchListTile.adaptive(
-                contentPadding: EdgeInsets.zero,
-                title: Text(tr(dialog, 'Hide title')),
-                value: inherit ? inherited.maskTitle : mask,
-                onChanged: inherit || hide
-                    ? null
-                    : (value) => update(() => mask = value),
-              ),
-              if (!inherit && !hide && !blur && !mask)
-                Text(
-                  tr(dialog, 'Lock only'),
-                  style: Theme.of(dialog).textTheme.bodySmall,
+              if (!inherit) ...[
+                SwitchListTile.adaptive(
+                  contentPadding: EdgeInsets.zero,
+                  title: Text(tr(dialog, 'Hide from catalogs')),
+                  value: hide,
+                  onChanged: (value) => update(() => hide = value),
                 ),
+                if (!hide) ...[
+                  SwitchListTile.adaptive(
+                    contentPadding: EdgeInsets.zero,
+                    title: Text(tr(dialog, 'Blur cover')),
+                    value: blur,
+                    onChanged: (value) => update(() => blur = value),
+                  ),
+                  SwitchListTile.adaptive(
+                    contentPadding: EdgeInsets.zero,
+                    title: Text(tr(dialog, 'Hide title')),
+                    value: mask,
+                    onChanged: (value) => update(() => mask = value),
+                  ),
+                  if (!blur && !mask)
+                    Text(
+                      tr(dialog, 'Lock only'),
+                      style: Theme.of(dialog).textTheme.bodySmall,
+                    ),
+                ],
+              ],
               if (rule != null)
                 Center(
                   child: TextButton.icon(
@@ -303,19 +325,19 @@ Future<void> _editor(
     ),
   );
   if (action == null || repository.closed) return;
-  if (action == 'server') {
-    if (!context.mounted || item == null) return;
-    await editServerProtection(context, repository, item);
-    return;
-  }
   final appearance = LockAppearance(blur: blur, maskTitle: mask, hide: hide);
   if (item == null) {
-    locks.privacy.setDefaults(appearance);
+    if (repository.supportsLockSync) {
+      locks.setDefaults(appearance);
+    } else {
+      locks.privacy.setDefaults(appearance);
+    }
   } else if (action == 'remove') {
     locks.remove(item);
   } else {
     locks.save(item, inherit ? null : appearance);
   }
+  unawaited(repository.syncLocks());
 }
 
 Future<void> _manage(BuildContext context, Repository repository) async {
@@ -327,15 +349,28 @@ Future<void> _manage(BuildContext context, Repository repository) async {
       builder: (dialog) => ListenableBuilder(
         listenable: locks.privacy,
         builder: (dialog, _) {
-          final rules = locks.rules.toList();
+          final rules = locks.personalRules
+              .where((r) => !locks.denied(r.item))
+              .toList();
           return AlertDialog(
             title: Text(tr(dialog, 'Protected content')),
             content: SizedBox(
               width: 440,
               child: ListView.builder(
                 shrinkWrap: true,
-                itemCount: rules.length,
+                itemCount: rules.length + (locks.hasMandatory ? 1 : 0),
                 itemBuilder: (_, index) {
+                  if (index == rules.length) {
+                    return ListTile(
+                      leading: const Icon(Icons.shield_outlined),
+                      title: Text(tr(dialog, 'Administrator locks')),
+                      subtitle: Text(tr(dialog, 'Unlock')),
+                      onTap: () {
+                        locks.grantManaged();
+                        Navigator.pop(dialog);
+                      },
+                    );
+                  }
                   final item = rules[index].item;
                   final open = locks.accessible(item);
                   return ListTile(
@@ -395,9 +430,13 @@ class ContentLockSettings extends StatelessWidget {
     title: 'Protected content',
     body: SafeArea(
       child: ListenableBuilder(
-        listenable: repository.store.contentPrivacy,
+        listenable: Listenable.merge([
+          repository.store.contentPrivacy,
+          repository.lockStatus,
+          repository,
+        ]),
         builder: (context, _) {
-          final defaults = repository.locks.privacy.defaults;
+          final defaults = repository.locks.defaults;
           final labels = [
             if (defaults.hide)
               'Hide from catalogs'
@@ -414,6 +453,13 @@ class ContentLockSettings extends StatelessWidget {
               child: ListView(
                 padding: const EdgeInsets.all(16),
                 children: [
+                  Padding(
+                    padding: const EdgeInsets.fromLTRB(6, 4, 6, 12),
+                    child: Text(
+                      tr(context, 'My locks'),
+                      style: Theme.of(context).textTheme.titleLarge,
+                    ),
+                  ),
                   Card(
                     child: ListTile(
                       leading: const Icon(Icons.visibility_outlined),
@@ -443,15 +489,22 @@ class ContentLockSettings extends StatelessWidget {
                         subtitle: Text(
                           tr(
                             context,
-                            repo.locks.rules.isEmpty
+                            !repo.locks.canManage
                                 ? 'No protected content'
                                 : 'Unlock or edit protected content',
                           ),
                         ),
-                        enabled: repo.locks.rules.isNotEmpty,
+                        enabled: repo.locks.canManage,
                         trailing: const Icon(Icons.chevron_right),
                         onTap: () => _manage(context, repo),
                       ),
+                    ),
+                  if (repository.supportsLockSync && local != null)
+                    ListTile(
+                      leading: const Icon(Icons.phone_android_outlined),
+                      title: Text(tr(context, 'Local book visibility')),
+                      trailing: const Icon(Icons.chevron_right),
+                      onTap: () => editContentLock(context, local!, null),
                     ),
                   if (repository.locks.privacy.hasGrants)
                     TextButton.icon(
@@ -459,12 +512,46 @@ class ContentLockSettings extends StatelessWidget {
                       icon: const Icon(Icons.lock_reset),
                       label: Text(tr(context, 'Lock all again')),
                     ),
+                  if (repository.supportsLockSync)
+                    Card(
+                      child: ListTile(
+                        leading: Icon(
+                          repository.offline
+                              ? Icons.cloud_off_outlined
+                              : Icons.cloud_sync_outlined,
+                        ),
+                        title: Text(tr(context, 'Account sync')),
+                        subtitle: Text(
+                          tr(
+                            context,
+                            repository.offline
+                                ? 'Offline. Changes will sync when connected.'
+                                : switch (repository.lockStatus.value) {
+                                    'synced' =>
+                                      repository.locks.hasPending
+                                          ? 'Sync pending'
+                                          : 'Synced across your devices',
+                                    'partial' => 'Synced. Original clients require the gateway.',
+                                    'retry' => 'Sync pending',
+                                    _ => 'On this device. Update kmreader-admin to sync.',
+                                  },
+                          ),
+                        ),
+                        trailing: IconButton(
+                          tooltip: tr(context, 'Refresh'),
+                          icon: const Icon(Icons.refresh),
+                          onPressed: repository.offline
+                              ? null
+                              : repository.syncLocks,
+                        ),
+                      ),
+                    ),
                   Padding(
                     padding: const EdgeInsets.all(14),
                     child: Text(
                       tr(
                         context,
-                        'Protection is local to this device. While content is unlocked, returning to the app requires device authentication.',
+                        'Unlock with your fingerprint, face or device code. Unlocking applies only to this device.',
                       ),
                     ),
                   ),
@@ -486,7 +573,7 @@ class ContentAccessButton extends StatelessWidget {
     listenable: repository.store.contentPrivacy,
     builder: (context, _) {
       final locks = repository.locks;
-      if (locks.rules.isEmpty) return const SizedBox.shrink();
+      if (!locks.canManage) return const SizedBox.shrink();
       return IconButton(
         tooltip: tr(
           context,

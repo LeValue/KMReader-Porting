@@ -96,17 +96,19 @@ lock everything again. Opening a protected book unlocks its enclosing library
 and series for the session. Separately locked siblings still require authentication.
 Returning from the background while content is unlocked requires authentication.
 
-Device locks are scoped to this profile. They leave files, metadata and
-server permissions unchanged.
+With the updated companion, personal Komga locks and visibility preferences
+sync across devices on the same account. Unlocks stay on the device. Offline
+changes are sent when connected. Local files and Kindle keep device settings.
 
-For restrictions across clients, a Komga administrator can choose **Server
-protection** from a library or series lock menu. In **Settings → Server Info →
-Manage accounts**, grant each reader access to none, selected or all protected
-content within their shared libraries. An individual volume belongs to its
-series for server restrictions. Use separate reader credentials on other
-clients. Previously downloaded files and cached data can remain accessible.
+Under **Settings → Server Management**, use **Manage accounts** for roles
+and libraries. Use **Server protection** for book, series and library rules.
+Choose **Require unlock**, **Hide completely** or **Free access** and set
+exceptions per reader. Original clients need the nginx filter to hide locked
+items. An explicit free-access exception lets the original client see that item
+within the reader’s Komga permissions. Device authentication is checked by the
+port. It is not remotely attested. Cached data and earlier downloads may remain.
 See [Komga account setup](KOMGA_LIBRARY_MANAGEMENT.md#account-e-protezione-sul-server)
-for the required companion update and recovery steps.
+for installation, supported routes and security limits.
 
 ## Get help
 

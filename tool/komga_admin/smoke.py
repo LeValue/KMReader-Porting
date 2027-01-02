@@ -51,8 +51,39 @@ class Proxy(http.server.BaseHTTPRequestHandler):
     do_GET = do_POST = do_PUT = do_PATCH = do_DELETE = handle_request
 
 
+def start_gateway(binary, root, port, companion):
+    with socket.socket() as sock:
+        sock.bind(('127.0.0.1', 0))
+        front = sock.getsockname()[1]
+    config = f"""worker_processes 1;
+error_log stderr warn;
+pid nginx.pid;
+events {{}}
+http {{
+    access_log off;
+    client_body_temp_path body;
+    proxy_temp_path proxy;
+    fastcgi_temp_path fastcgi;
+    uwsgi_temp_path uwsgi;
+    scgi_temp_path scgi;
+    server {{
+        listen 127.0.0.1:{front};
+"""
+    for name in ('nginx-location.conf', 'nginx-client-gateway.conf'):
+        snippet = (Path(__file__).parent / 'debian' / name).read_text()
+        config += snippet.replace('127.0.0.1:8788', f'127.0.0.1:{companion}').replace(
+            '127.0.0.1:25605', f'127.0.0.1:{port}')
+    (root / 'nginx.conf').write_text(config + '\n} }\n')
+    process = subprocess.Popen([binary.resolve(), '-p', root, '-c', 'nginx.conf',
+                                '-g', 'daemon off;', '-e', 'stderr'])
+    return process, f'http://127.0.0.1:{front}'
+
+
 def main():
-    parser = argparse.ArgumentParser(); parser.add_argument('--jar', type=Path, required=True); args = parser.parse_args()
+    parser = argparse.ArgumentParser()
+    parser.add_argument('--jar', type=Path, required=True)
+    parser.add_argument('--nginx', type=Path)
+    args = parser.parse_args()
     assert hashlib.file_digest(args.jar.open('rb'), 'sha256').hexdigest() == 'a443bc806800ccbecca84fa433bc8307230fc985984225fe00a85503077ed6d9', 'Expected Komga 1.30.1'
     with tempfile.TemporaryDirectory(prefix='komga-admin-live-') as temporary:
         root = Path(temporary); library = root/'library'
@@ -71,7 +102,7 @@ def main():
                 body = json.dumps(body).encode(); headers['Content-Type'] = 'application/json'
             with urllib.request.urlopen(urllib.request.Request(f'http://127.0.0.1:{port}'+path, body, headers, method=method), timeout=60) as reply:
                 data = reply.read(); return json.loads(data) if data else None
-        uploads = frontend = None
+        uploads = frontend = gateway = None
         with (root/'komga.log').open('w') as log:
             process = subprocess.Popen(['java', '-Xmx768m', '-XX:ActiveProcessorCount=2', '-jar', str(args.jar.resolve()), '--server.address=127.0.0.1', f'--server.port={port}', f'--komga.config-dir={root / "config"}'], stdout=log, stderr=subprocess.STDOUT)
             try:
@@ -89,17 +120,29 @@ def main():
                 request('/api/v1/claim', 'POST', extra={'X-Komga-Email': email, 'X-Komga-Password': password})
                 auth = 'Basic '+base64.b64encode(f'{email}:{password}'.encode()).decode()
                 uploads = Server(('127.0.0.1', 0), Application({'komga_url': f'http://127.0.0.1:{port}', 'state_directory': str(root/'journal'), 'enrollment_roots': [{'komga_root': str(root), 'path': str(root)}]}))
-                frontend = http.server.ThreadingHTTPServer(('127.0.0.1', 0), Proxy)
-                frontend.upload_port = uploads.server_port; frontend.komga_port = port
-                for server in (uploads, frontend):
-                    threading.Thread(target=server.serve_forever, daemon=True).start()
-                environment = dict(os.environ, KMREADER_KOMGA_ADMIN_TEST='1', KMREADER_ADMIN_URL=f'http://127.0.0.1:{frontend.server_port}/komga', KMREADER_ADMIN_EMAIL=email, KMREADER_ADMIN_PASSWORD=password, KMREADER_ADMIN_ROOT=str(library), KMREADER_ADMIN_FIXTURE=str(fixture), KMREADER_ADMIN_COVER=str(cover))
+                uploads.app.gateway = args.nginx is not None
+                threading.Thread(target=uploads.serve_forever, daemon=True).start()
+                if args.nginx:
+                    gateway, url = start_gateway(args.nginx, root, port, uploads.server_port)
+                else:
+                    frontend = http.server.ThreadingHTTPServer(('127.0.0.1', 0), Proxy)
+                    frontend.upload_port = uploads.server_port
+                    frontend.komga_port = port
+                    threading.Thread(target=frontend.serve_forever, daemon=True).start()
+                    url = f'http://127.0.0.1:{frontend.server_port}/komga'
+                environment = dict(os.environ, KMREADER_KOMGA_ADMIN_TEST='1', KMREADER_ADMIN_URL=url,
+                                   KMREADER_ADMIN_EMAIL=email, KMREADER_ADMIN_PASSWORD=password,
+                                   KMREADER_ADMIN_ROOT=str(library), KMREADER_ADMIN_FIXTURE=str(fixture),
+                                   KMREADER_ADMIN_COVER=str(cover))
                 result = subprocess.run(['flutter', 'test', '--no-pub', 'test/live_komga_admin_test.dart', '--reporter', 'expanded'], env=environment)
                 if result.returncode:
                     raise RuntimeError('Real Komga admin integration failed')
             except Exception:
                 print((root/'komga.log').read_text()[-3000:]); raise
             finally:
+                if gateway:
+                    gateway.terminate()
+                    gateway.wait(timeout=10)
                 for server in (frontend, uploads):
                     if server:
                         server.shutdown(); server.server_close()
