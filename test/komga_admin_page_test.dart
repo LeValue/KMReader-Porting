@@ -10,6 +10,8 @@ import 'package:kmreader/core/models.dart';
 import 'package:kmreader/core/repository.dart';
 import 'package:kmreader/core/store.dart';
 import 'package:kmreader/features/catalog/komga_book_management_page.dart';
+import 'package:kmreader/features/settings/companion_update_tab.dart';
+import 'package:kmreader/features/settings/server_management_page.dart';
 import 'package:kmreader/features/settings/komga_accounts_page.dart';
 import 'package:kmreader/features/settings/server_protection_page.dart';
 import 'package:kmreader/features/settings/komga_upload_page.dart';
@@ -23,21 +25,39 @@ void main() {
   late LocalStore store;
   late Repository repository;
   late List<http.Request> requests;
-  late bool legacy;
+  late bool legacy, rollback;
   late bool automatic, enrollment, added;
   setUp(() {
     directory = Directory.systemTemp.createTempSync('komga-admin-page-');
     store = LocalStore(sqlite3.openInMemory());
     requests = [];
-    legacy = false;
+    legacy = rollback = false;
     automatic = enrollment = added = false;
+    var version = 1;
     final api = KomgaApi(
       Uri.parse('https://example.invalid'),
       authentication: Authentication.apiKey,
       credential: 'fixture',
       client: MockClient((request) async {
         requests.add(request);
+        if (!legacy && request.url.path == '/kmreader-admin/v1/update') {
+          if (request.method == 'POST') {
+            if (!rollback) version = jsonDecode(request.body)['revision'];
+            return http.Response('{"restarting":true}', 202);
+          }
+          return http.Response(
+            jsonEncode({
+              'managed': true,
+              'revision': version,
+              if (request.url.queryParameters['check'] == '1') 'available': 2,
+            }),
+            200,
+          );
+        }
         final result = switch ((request.method, request.url.path)) {
+          ('GET', '/api/v1/stats/server') => {
+            'tasks': {'types': []},
+          },
           ('GET', '/kmreader-admin/v1/access') => {
             'revision': 'abc',
             'owner': 'owner',
@@ -141,6 +161,93 @@ void main() {
     repository.dispose();
     store.close();
     directory.deleteSync(recursive: true);
+  });
+
+  testWidgets('companion confirms installation and checks the live revision', (
+    tester,
+  ) async {
+    await tester.binding.setSurfaceSize(const Size(320, 620));
+    addTearDown(() => tester.binding.setSurfaceSize(null));
+    await tester.pumpWidget(
+      MaterialApp(
+        home: Scaffold(body: CompanionUpdateTab(repository: repository)),
+      ),
+    );
+    await tester.pumpAndSettle();
+    expect(find.text('Installed on server · r1'), findsOneWidget);
+    expect(find.text('Available on GitHub · r2'), findsOneWidget);
+    await tester.tap(find.text('Install update'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Cancel'));
+    await tester.pumpAndSettle();
+    expect(requests, hasLength(1));
+    await tester.tap(find.text('Install update'));
+    await tester.pumpAndSettle();
+    await tester.tap(
+      find.descendant(
+        of: find.byType(AlertDialog),
+        matching: find.text('Install update'),
+      ),
+    );
+    await tester.pumpAndSettle();
+    expect(requests.map((r) => r.method), ['GET', 'POST', 'GET']);
+    expect(jsonDecode(requests[1].body), {'revision': 2});
+    expect(requests.last.url.query, isEmpty);
+    expect(find.text('Installed on server · r2'), findsOneWidget);
+    expect(find.text('The service is up to date.'), findsOneWidget);
+    expect(find.text('Install update'), findsNothing);
+    await tester.pumpWidget(const SizedBox());
+  });
+
+  testWidgets(
+    'a failed restart reports rollback and never repeats the update',
+    (tester) async {
+      rollback = true;
+      await tester.pumpWidget(
+        MaterialApp(
+          home: Scaffold(body: CompanionUpdateTab(repository: repository)),
+        ),
+      );
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Install update'));
+      await tester.pumpAndSettle();
+      await tester.tap(
+        find.descendant(
+          of: find.byType(AlertDialog),
+          matching: find.text('Install update'),
+        ),
+      );
+      await tester.pumpAndSettle();
+      expect(
+        find.text(
+          'The previous version is still active. The update was not applied.',
+        ),
+        findsOneWidget,
+      );
+      expect(find.text('Installed on server · r1'), findsOneWidget);
+      expect(requests.map((r) => r.method), ['GET', 'POST', 'GET']);
+      await tester.pumpWidget(const SizedBox());
+    },
+  );
+
+  testWidgets('old service offers one-time setup without posting', (
+    tester,
+  ) async {
+    legacy = true;
+    await tester.pumpWidget(
+      MaterialApp(home: ServerManagementPage(repository: repository)),
+    );
+    await tester.pumpAndSettle();
+    expect(find.text('Server administration'), findsOneWidget);
+    await tester.tap(find.text('kmreader-admin'));
+    await tester.pumpAndSettle();
+    expect(find.text('Server setup instructions'), findsOneWidget);
+    expect(find.text('Install update'), findsNothing);
+    expect(
+      requests.where((r) => r.url.path.endsWith('/update')).single.method,
+      'GET',
+    );
+    await tester.pumpWidget(const SizedBox());
   });
 
   testWidgets('admin creates a restricted reader at mobile width', (

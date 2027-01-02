@@ -916,6 +916,33 @@ class Handler(http.server.BaseHTTPRequestHandler):
                 self.gateway(url.path == '/internal/catalog')
                 return
             auth, owner = app.authorize(self.headers)
+            if url.path == '/v1/update' and self.command in ('GET', 'POST'):
+                updater = getattr(self.server, 'updater', None)
+                if self.command == 'GET':
+                    result = updater.status(check=url.query == 'check=1') if updater else {'managed': False}
+                    self.reply(200, result)
+                    return
+                if updater is None:
+                    raise Failure(409, 'One-time setup required')
+                if self.headers.get_content_type() != 'application/json':
+                    raise Failure(415, 'Expected JSON')
+                body = self.json_body()
+                if set(body) != {'revision'} or type(body['revision']) is not int:
+                    raise Failure(400, 'Expected release revision only')
+                try:
+                    updater.stage(self.server, body['revision'])
+                except ValueError:
+                    raise Failure(400, 'Invalid signed release') from None
+                except RuntimeError:
+                    raise Failure(409, 'Service busy or release no longer available') from None
+                except Exception:
+                    logging.error('Companion update failed')
+                    raise Failure(503, 'Could not stage release') from None
+                try:
+                    self.reply(202, {'restarting': True})
+                finally:
+                    self.server.shutdown()
+                return
             if url.path == '/v1/access' and self.command in ('GET', 'POST'):
                 body = self.json_body() if self.command == 'POST' else None
                 self.reply(200, self.server.app.access.manage(auth, owner, body))
@@ -991,10 +1018,12 @@ class Handler(http.server.BaseHTTPRequestHandler):
 
 class Server(http.server.ThreadingHTTPServer):
     daemon_threads = True
+    workers = 8
+
     def __init__(self, address, app):
         super().__init__(address, Handler)
         self.app = app
-        self.slots = threading.BoundedSemaphore(8)
+        self.slots = threading.BoundedSemaphore(self.workers)
 
     def handle_error(self, request, address):
         logging.error('Request handler interrupted')

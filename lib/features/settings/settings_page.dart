@@ -680,7 +680,8 @@ class _SettingsSection extends StatelessWidget {
                   if (repository.profile.admin) ...[
                     ListTile(
                       leading: const Icon(Icons.admin_panel_settings_outlined),
-                      title: Text(tr(context, 'Tasks, sessions and logs')),
+                      title: Text(tr(context, 'Server administration')),
+                      subtitle: Text(tr(context, 'Tasks, sessions and logs')),
                       onTap: () => Navigator.push(
                         context,
                         MaterialPageRoute<void>(

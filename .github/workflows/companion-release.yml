@@ -1,0 +1,51 @@
+name: Publish signed kmreader-admin
+on:
+  push:
+    branches: [main]
+    paths: ['tool/komga_admin/release.json']
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency: kmreader-admin-release
+
+jobs:
+  verify:
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - run: python3 -m unittest tool.tests.test_komga_updates tool.tests.test_komga_admin
+      - run: python3 -m tool.komga_admin.package_release dist
+      - uses: actions/upload-artifact@v4
+        with:
+          name: signed-companion
+          path: dist/kmreader-admin-r*
+          if-no-files-found: error
+  publish:
+    needs: verify
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: signed-companion
+          path: dist
+      - name: Publish new assets without replacing existing revisions or changing Latest
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          set -eu
+          tag=kmreader-admin
+          if gh release view "$tag" >/dev/null 2>&1; then
+            gh release upload "$tag" dist/kmreader-admin-r*
+          else
+            gh release create "$tag" dist/kmreader-admin-r* --target "$GITHUB_SHA" \
+              --latest=false --title kmreader-admin \
+              --notes 'Signed service updates (.json) and one-time Debian setup (.zip). See docs/KOMGA_LIBRARY_MANAGEMENT.md on main.'
+          fi

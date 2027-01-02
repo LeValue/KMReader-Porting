@@ -17,7 +17,7 @@ import urllib.error
 import urllib.request
 import zipfile
 
-from tool.komga_admin.server import Application, Server
+from tool.komga_admin.launcher import Updater
 from tool.komga_smoke import png
 
 
@@ -119,8 +119,12 @@ def main():
                 email = 'admin@example.invalid'; password = secrets.token_urlsafe(24)
                 request('/api/v1/claim', 'POST', extra={'X-Komga-Email': email, 'X-Komga-Password': password})
                 auth = 'Basic '+base64.b64encode(f'{email}:{password}'.encode()).decode()
-                uploads = Server(('127.0.0.1', 0), Application({'komga_url': f'http://127.0.0.1:{port}', 'state_directory': str(root/'journal'), 'enrollment_roots': [{'komga_root': str(root), 'path': str(root)}]}))
-                uploads.app.gateway = args.nginx is not None
+                uploads = Updater({
+                    'komga_url': f'http://127.0.0.1:{port}',
+                    'state_directory': str(root/'journal'),
+                    'enrollment_roots': [{'komga_root': str(root), 'path': str(root)}],
+                    'client_gateway': args.nginx is not None,
+                }).start(0)
                 threading.Thread(target=uploads.serve_forever, daemon=True).start()
                 if args.nginx:
                     gateway, url = start_gateway(args.nginx, root, port, uploads.server_port)

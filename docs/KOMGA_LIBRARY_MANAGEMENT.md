@@ -179,7 +179,54 @@ KMReader crea le cartelle mancanti prima di inviare la libreria a Komga.
 Se Komga rifiuta il salvataggio, puoi correggere i dati e riprovare con la
 stessa cartella. Una cartella esistente viene riutilizzata e mai eliminata.
 
-## Aggiornamento di un servizio esistente
+## Aggiornamenti dall’app
+
+Sul server Debian che esegue già il servizio standard, abilita gli aggiornamenti
+una sola volta. Scarica lo ZIP con il numero di revisione più alto dalla
+[release kmreader-admin](https://github.com/LeValue/KMReader-Porting/releases/tag/kmreader-admin).
+Usa solo l’archivio ufficiale perché contiene il programma di installazione e
+la chiave pubblica di verifica. Estrai lo ZIP nella VM, entra nella cartella
+estratta e, quando non ci sono caricamenti in corso, esegui
+
+```sh
+sudo sh install-updates.sh
+```
+
+Servono Python 3.11 o successivo, OpenSSL 3 e systemd. Il programma controlla
+l’unità standard già attiva, conserva il vecchio script e aggiunge un file
+di configurazione systemd per avviare il servizio con lo stesso utente
+senza privilegi. In caso di errore all’avvio rimuove il file aggiunto e
+riavvia l’unità originale. Le installazioni personalizzate con un comando
+di avvio diverso richiedono un adattamento locale.
+
+1. Accedi al porting via HTTPS come amministratore Komga. Apri **Impostazioni
+   → Gestione server → Amministrazione server → kmreader-admin**.
+2. Confronta la revisione installata con quella disponibile su GitHub.
+   Se il controllo fallisce, verifica l’accesso HTTPS in uscita della VM a
+   `api.github.com`, `github.com`, `release-assets.githubusercontent.com`
+   e `objects.githubusercontent.com`. Non occorrono porte in ingresso aggiuntive.
+3. Se c’è una revisione più recente scegli **Installa aggiornamento** e conferma.
+   L’app invia solo il numero di revisione. Il server scarica il pacchetto da
+   GitHub Releases e verifica dimensioni, SHA-256 e firma Ed25519 prima di
+   avviarlo. Se è in corso un caricamento, riprova al termine.
+4. Durante il riavvio il servizio può risultare brevemente indisponibile.
+   L’app verifica la revisione attiva. In caso di interruzione della connessione
+   usa **Verifica di nuovo** prima di ripetere l’operazione.
+
+Il servizio conserva configurazione, librerie, account e regole di protezione.
+Le sessioni temporanee vengono rinnovate dal client. La nuova revisione viene
+attivata solo se supera i controlli di avvio, lettura dello stato e
+autenticazione su loopback. In caso di errore il programma riprende la versione
+precedente verificata o quella iniziale. I pacchetti risiedono nella
+sottocartella `updates` della directory di stato. Il ripristino riguarda il
+codice del servizio. Mantieni i backup dei dati.
+
+Gli aggiornamenti remoti non cambiano la chiave pubblica, il programma di
+avvio, i permessi di sistema, il filtro nginx o la configurazione delle
+cartelle. Per abilitare queste funzioni segui le sezioni dedicate. Su un
+server nuovo completa prima l’installazione Debian descritta sotto.
+
+## Cartelle automatiche su un servizio esistente
 
 Occorre aggiornare il servizio una sola volta per creare cartelle dal client.
 I servizi precedenti con registrazione abilitata possono già ricevere le
@@ -207,15 +254,10 @@ restano limitati a tali ID finché un amministratore abilita la cartella comune.
    leggere le sottocartelle. In `systemctl cat kmreader-admin` controlla
    `ReadWritePaths` e `RequiresMountsFor`. Se indicano singole librerie,
    aggiorna l’unità per includere il percorso comune sul server.
-3. Dalla cartella contenente il nuovo `server.py`, esegui
-
-   ```sh
-   sudo install -m 0644 server.py /opt/kmreader-admin/server.py
-   sudo systemctl daemon-reload
-   sudo systemctl restart kmreader-admin
-   sudo systemctl status kmreader-admin
-   ```
-
+3. Segui [Aggiornamenti dall’app](#aggiornamenti-dallapp) per abilitare il
+   servizio aggiornabile. Se hai modificato i percorsi o la configurazione
+   di un servizio già aggiornabile, esegui `sudo systemctl daemon-reload`
+   e `sudo systemctl restart kmreader-admin` per applicare le modifiche.
 4. Apri **Aggiungi a Komga**. Se una libreria manca, verifica il percorso
    restituito da Komga, i permessi di scrittura del servizio e gli eventuali
    blocchi locali. Il servizio non segue collegamenti simbolici nelle

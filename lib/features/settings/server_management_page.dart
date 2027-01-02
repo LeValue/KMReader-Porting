@@ -12,6 +12,7 @@ import '../../core/server_management.dart';
 import '../../ui/common.dart';
 import '../../ui/strings.dart';
 import '../../ui/wheel_scroll.dart';
+import 'companion_update_tab.dart';
 
 class ServerManagementPage extends StatelessWidget {
   const ServerManagementPage({super.key, required this.repository});
@@ -19,23 +20,24 @@ class ServerManagementPage extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final management = ServerManagement(repository);
+    final updates =
+        repository.profile.admin && repository.profile.source == 'komga';
+    final tabs = [
+      'Tasks',
+      if (updates) 'kmreader-admin',
+      'Scheduled Tasks',
+      'Sessions',
+      'Logs',
+    ];
     return DefaultTabController(
-      length: 4,
+      length: tabs.length,
       child: Scaffold(
         appBar: AppBar(
-          title: Text(tr(context, 'Tasks, sessions and logs')),
+          title: Text(tr(context, 'Server administration')),
           bottom: TabBar(
             isScrollable: true,
             tabAlignment: TabAlignment.start,
-            tabs: [
-              for (final title in [
-                'Tasks',
-                'Scheduled Tasks',
-                'Sessions',
-                'Logs',
-              ])
-                Tab(text: tr(context, title)),
-            ],
+            tabs: [for (final title in tabs) Tab(text: tr(context, title))],
           ),
           actions: [
             PopupMenuButton<String>(
@@ -68,6 +70,7 @@ class ServerManagementPage extends StatelessWidget {
           child: TabBarView(
             children: [
               _Tasks(management: management),
+              if (updates) CompanionUpdateTab(repository: repository),
               _Scheduled(management: management),
               _Sessions(management: management),
               _Logs(management: management),

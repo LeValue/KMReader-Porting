@@ -50,3 +50,28 @@ locally using the distribution key and the alignment and signature checks below.
 The Android signing key, account data and machine diagnostics belong in
 private storage. Publish the draft only after checking the assets. The
 portable Windows archive does not have an Authenticode signature.
+
+## Signed kmreader-admin releases
+
+The service has an independent revision counter. After changing
+`tool/komga_admin/server.py`, use the dedicated Ed25519 signing key outside
+the checkout. Keep an encrypted backup in private storage. Never put this
+key in GitHub Actions, an app build or a setup archive. The pinned public
+key is installed once by the administrator. Key rotation and launcher
+changes require a trusted local installation.
+
+```sh
+python3 tool/komga_admin/sign_release.py --key "$COMPANION_KEY" --revision "$NEXT_REVISION"
+python3 -m unittest tool.tests.test_komga_updates tool.tests.test_komga_admin
+python3 -m tool.komga_admin.package_release /tmp/companion-dist
+```
+
+Commit the signed `release.json` with the exact LF source it identifies.
+On main, **Publish signed kmreader-admin** verifies the signature and tests
+before adding the numbered JSON package and Debian bootstrap ZIP to the
+dedicated `kmreader-admin` GitHub release. Keep this release editable and
+separate from the application's Latest release. Use a higher revision for
+every change. Existing assets must never be replaced. The fixed loader
+expects the v1 signature format, HTTP server interface and state layout.
+Keep state backward compatible so the previous release can start if a
+candidate fails its startup checks.

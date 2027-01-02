@@ -1,2 +1,4 @@
 *.epub binary
 *.pdf binary
+tool/komga_admin/server.py text eol=lf
+tool/komga_admin/*.sh text eol=lf

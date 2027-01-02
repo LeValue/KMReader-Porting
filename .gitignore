@@ -72,3 +72,5 @@ app.*.map.json
 
 # Local Python development environment.
 /.venv/
+
+kmreader-admin-ed25519.pem

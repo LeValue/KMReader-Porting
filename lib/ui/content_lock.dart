@@ -189,7 +189,7 @@ Future<void> editContentLock(
             children: [
               ListTile(
                 leading: const Icon(Icons.person_outline),
-                title: Text(tr(sheet, 'My locks')),
+                title: Text(tr(sheet, 'Protected content')),
                 subtitle: Text(tr(sheet, 'Only for my account')),
                 onTap: () => Navigator.pop(sheet, 'personal'),
               ),
@@ -453,13 +453,6 @@ class ContentLockSettings extends StatelessWidget {
               child: ListView(
                 padding: const EdgeInsets.all(16),
                 children: [
-                  Padding(
-                    padding: const EdgeInsets.fromLTRB(6, 4, 6, 12),
-                    child: Text(
-                      tr(context, 'My locks'),
-                      style: Theme.of(context).textTheme.titleLarge,
-                    ),
-                  ),
                   Card(
                     child: ListTile(
                       leading: const Icon(Icons.visibility_outlined),
