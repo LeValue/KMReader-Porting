@@ -298,26 +298,36 @@ void verifyNativeEpubRecovery() {
           await js('''
           window.recoveryMedia=window.matchMedia;
           window.matchMedia=q=>q.includes('prefers-reduced-motion')?{matches:false}:recoveryMedia.call(window,q);
-          window.recoveryStart=KMReaderSheetEffect.prototype.start;
-          KMReaderSheetEffect.prototype.start=function(...args){window.recoveryEffect=this;return recoveryStart.apply(this,args);};
+          const animate=KMReaderSheetEffect.prototype.animateTo;
           const render=KMReaderCurlSurface.prototype.render;
-          let injected=false;
+          let effect,injected=false;
+          KMReaderSheetEffect.prototype.animateTo=function(...args){
+            // Start the release from a real partial fold. Even if the emulator
+            // skips to the end on its second RAF, the first draw is interior.
+            this.update(.5);
+            effect=this;
+            return animate.apply(this,args);
+          };
           KMReaderCurlSurface.prototype.render=function(p,...args){
-            if(p>0&&p<1&&window.recoveryEffect?.surface===this){injected=true;throw Error('Injected Android GPU draw failure');}
+            if(p>0&&p<1&&effect?.surface===this){injected=true;throw Error('Injected Android GPU draw failure');}
             return render.call(this,p,...args);
           };
           const before=reader.position().start.cfi;
           try{
             await reader.turn({delta:1,style:'curl'});
-            if(!window.recoveryEffect?.surface)throw Error('Native curl path was unavailable');
+            if(!effect?.surface)throw Error('Native curl path was unavailable');
             const deadline=performance.now()+4000;
-            while(!recoveryEffect.stopped){
+            while(!effect.stopped){
               if(performance.now()>deadline)throw Error('Failed Android draw retained its overlay');
               await new Promise(resolve=>setTimeout(resolve,16));
             }
-            if(!recoveryEffect.failed||KMReaderSheetEffect.supported('curl'))throw Error('Fault was not recovered');
-            return injected && reader.position().start.cfi!==before;
-          }finally{KMReaderCurlSurface.prototype.render=render;}
+            if(!injected)throw Error('GPU draw failure was never injected');
+            if(!effect.failed||KMReaderSheetEffect.supported('curl'))throw Error('Fault was not recovered');
+            return reader.position().start.cfi!==before;
+          }finally{
+            KMReaderSheetEffect.prototype.animateTo=animate;
+            KMReaderCurlSurface.prototype.render=render;
+          }
         '''),
           true,
         );
@@ -325,8 +335,10 @@ void verifyNativeEpubRecovery() {
         expect(
           await js('''
           const before=reader.position().start.cfi;
-          await reader.turn({delta:1,style:'curl'});
-          return reader.position().start.cfi!==before;
+          try{
+            await reader.turn({delta:1,style:'curl'});
+            return reader.position().start.cfi!==before;
+          }finally{window.matchMedia=window.recoveryMedia;}
         '''),
           true,
         );
